@@ -133,12 +133,10 @@ PR 説明には同じディレクトリの [PULL_REQUEST_TEMPLATE.md](PULL_REQUE
   文書作業には利用可能なCodex公式プラグインを使う。
 - 上書き前に変更対象をバックアップし、保存先を報告する。削除が必要に見えても先に退避を検討する。
 
-## 8. この Windows 環境
+## 8. Windows で作業するとき
 
 - 既定のシェルは PowerShell。ファイル操作には `-LiteralPath` を使う。
 - 日本語入出力には `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8` を使う。
   Git Bash の裸の `python3` は Store エイリアスに当たり得る。
-- `core.symlinks=false`。Git のリンクがリンク先パスを書いた通常ファイルになることがある。
-- LibreOffice は未導入（ユーザーから引き継いだ環境情報）。インストール済みと仮定しない。
 
 AGENTS.md の指示とサンドボックスによる強制制限を混同しない。
