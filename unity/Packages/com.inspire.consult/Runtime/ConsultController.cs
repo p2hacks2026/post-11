@@ -381,10 +381,10 @@ namespace Inspire.Consult
             {
                 _stateMachine.OnViewChanged -= HandleViewChanged;
                 _stateMachine.OnStartAudioCaptureRequested -= HandleStartAudioCapture;
-                _stateMachine.OnStopAudioCaptureRequested -= HandleStopAudioCapture;
                 _stateMachine.OnTurnMetricsRecorded -= HandleTurnMetricsRecorded;
                 _stateMachine.OnTranscriptIntentObserved -= HandleTranscriptIntentObserved;
                 _stateMachine.Dispose();
+                _stateMachine.OnStopAudioCaptureRequested -= HandleStopAudioCapture;
                 _stateMachine = null;
             }
 
@@ -422,6 +422,11 @@ namespace Inspire.Consult
 
             target.OnAudioChunk -= HandleAudioChunk;
             target.OnCaptureUnavailable -= HandleAudioCaptureUnavailable;
+            if (target.IsCapturing)
+            {
+                target.StopCapture();
+            }
+
             if (disposeInstance)
             {
                 target.Dispose();

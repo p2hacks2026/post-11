@@ -43,6 +43,7 @@ namespace Inspire.Consult.Tests.Editor
             public void SendCancel(CancelMessage message) => SentMessages.Add(message);
             public void SendDisplayed(DisplayedMessage message) => SentMessages.Add(message);
             public void SendPing(PingMessage message) => SentMessages.Add(message);
+            public void BeginClosing() { }
             public void SendBye(ByeMessage message) => SentMessages.Add(message);
 
             public void Disconnect()
@@ -248,6 +249,88 @@ namespace Inspire.Consult.Tests.Editor
             Assert.That(captureB.DisposeCount, Is.EqualTo(1));
         }
 
+        [Test]
+        public void SetInference_WhileListening_StopsCustomAudioCapture()
+        {
+            var (_, controller, panelView, buttonView) = CreateRunningControllerWithViews();
+            var inferenceA = new CountingDisposableInference();
+            var inferenceB = new CountingDisposableInference();
+            var capture = new CountingDisposableAudioCapture();
+
+            StartListeningWithCustomInference(controller, inferenceA, capture);
+
+            controller.SetInference(inferenceB);
+
+            AssertStoppedCustomCaptureAfterRebuild(controller, capture, panelView, buttonView);
+            Assert.That(inferenceA.DisposeCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void SetInferenceMode_WhileListening_StopsCustomAudioCapture()
+        {
+            var (_, controller, panelView, buttonView) = CreateRunningControllerWithViews();
+            var inferenceA = new CountingDisposableInference();
+            var capture = new CountingDisposableAudioCapture();
+
+            StartListeningWithCustomInference(controller, inferenceA, capture);
+
+            controller.SetInferenceMode(ConsultInferenceMode.Fake);
+
+            AssertStoppedCustomCaptureAfterRebuild(controller, capture, panelView, buttonView);
+            Assert.That(inferenceA.DisposeCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void SetGatewayUrl_WhileListening_StopsCustomAudioCapture()
+        {
+            var (_, controller, panelView, buttonView) = CreateRunningControllerWithViews();
+            var capture = new CountingDisposableAudioCapture();
+
+            controller.SetAudioCapture(capture);
+            controller.SetGatewayUrl("invalid-gateway-url-1");
+            controller.SetInferenceMode(ConsultInferenceMode.PcGateway);
+            controller.GrantConsent(mic: true, sendToPc: true);
+            controller.OpenConsult();
+            SimulateReadyOnStateMachine(controller);
+
+            Assert.That(controller.CurrentState, Is.EqualTo(ConsultState.Listening));
+            Assert.That(capture.IsCapturing, Is.True);
+
+            controller.SetGatewayUrl("invalid-gateway-url-2");
+
+            AssertStoppedCustomCaptureAfterRebuild(controller, capture, panelView, buttonView);
+        }
+
+        private static void StartListeningWithCustomInference(
+            ConsultController controller,
+            CountingDisposableInference inference,
+            CountingDisposableAudioCapture capture)
+        {
+            controller.SetInference(inference);
+            controller.SetAudioCapture(capture);
+            controller.GrantConsent(mic: true, sendToPc: true);
+            controller.OpenConsult();
+            inference.RaiseReady(controller.CurrentSessionId);
+
+            Assert.That(controller.CurrentState, Is.EqualTo(ConsultState.Listening));
+            Assert.That(capture.IsCapturing, Is.True);
+        }
+
+        private static void AssertStoppedCustomCaptureAfterRebuild(
+            ConsultController controller,
+            CountingDisposableAudioCapture capture,
+            ConsultPanelView panelView,
+            ConsultButtonView buttonView)
+        {
+            Assert.That(controller.CurrentState, Is.EqualTo(ConsultState.Idle));
+            Assert.That(capture.IsCapturing, Is.False);
+            Assert.That(capture.StopCount, Is.EqualTo(1));
+            Assert.That(capture.DisposeCount, Is.EqualTo(0));
+            Assert.That(panelView.IsVisible, Is.False);
+            Assert.That(buttonView.IsVisible, Is.True);
+            Assert.That(controller.HasFullConsent, Is.True);
+        }
+
         private (GameObject go, ConsultController controller, ConsultPanelView panelView, ConsultButtonView buttonView) CreateRunningControllerWithViews()
         {
             var panelGo = new GameObject("TestPanel");
@@ -276,6 +359,20 @@ namespace Inspire.Consult.Tests.Editor
             _createdObjects.Add(go);
 
             return (go, controller, panelView, buttonView);
+        }
+
+        private static void SimulateReadyOnStateMachine(ConsultController controller)
+        {
+            var field = typeof(ConsultController).GetField("_stateMachine", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(field, Is.Not.Null, "Expected '_stateMachine' field on ConsultController.");
+            var stateMachine = field.GetValue(controller);
+            Assert.That(stateMachine, Is.Not.Null, "Expected initialized ConsultStateMachine.");
+
+            var handleReady = stateMachine.GetType().GetMethod("HandleReady", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(handleReady, Is.Not.Null, "Expected 'HandleReady' method on ConsultStateMachine.");
+            handleReady.Invoke(
+                stateMachine,
+                new object[] { new ReadyMessage { session_id = controller.CurrentSessionId, server_ms = 0 }, 10d });
         }
 
         private static void InvokeLifecycle(MonoBehaviour target, string methodName)
