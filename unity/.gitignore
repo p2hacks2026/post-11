@@ -1,0 +1,82 @@
+# ===== Unity =====
+# このファイルは Unity プロジェクトのルート(Assets/ と同じ階層)に置く。
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# Asset Store Tools / Plastic SCM
+/[Aa]ssets/AssetStoreTools*
+/[Aa]ssets/Plugins/Editor/JetBrains*
+.plastic/
+
+# .meta は必ずコミットする(GUID がここに入っている)。
+# ただし上で無視したフォルダ自身の .meta は不要。
+/[Aa]ssets/[Ss]treamingAssets/aa.meta
+/[Aa]ssets/[Ss]treamingAssets/aa/*
+
+# IDE / エディタが生成するファイル
+.vs/
+.vscode/
+.idea/
+.gradle/
+ExportedObj/
+.consulo/
+*.csproj
+*.unityproj
+*.sln
+*.slnx
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Unity が生成する meta
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+
+# クラッシュレポート
+sysinfo.txt
+mono_crash.*
+
+# ビルド成果物
+*.apk
+*.aab
+*.unitypackage
+*.app
+crashlytics-build.properties
+
+# Android のデバッグシンボル
+*.symbols.zip
+
+# Addressables
+/[Aa]ssets/[Aa]ddressable[Aa]ssets[Dd]ata/*/*.bin*
+
+# ===== OS =====
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# ===== 秘密情報(キーストアはコミットしない) =====
+*.keystore
+*.jks
+
+# ===== 大きすぎて GitHub に置けないファイル(100 MB 超) =====
+# 音声認識(Whisper)のモデル。入手方法は unity/README.md を参照。
+/Assets/StreamingAssets/Whisper/ggml-base.bin
+/Assets/StreamingAssets/Whisper/ggml-base.bin.meta
