@@ -1,6 +1,6 @@
 <!--
   ルール: GITHUB_RULES.md
-  タイトルは Conventional Commits 形式: <type>(<scope>): <要約（命令形・72字以内）>
+  タイトル: <type>(<scope>): <日本語の要約（体言止め・20字程度）>  例: feat(gesture): 頬杖の検出を追加
 -->
 
 ## なぜ（Why）
