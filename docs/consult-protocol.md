@@ -1,0 +1,114 @@
+# Inspire 相談ループの接続仕様 v1
+
+Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ（`pc-inference/`）をつなぐ契約。
+両側はこの文書だけを共通の前提にする。変えるときは CTO が先にこの文書を直す。
+
+## 1. 体験の流れ
+
+1. 相談ボタンを手（Editor ではマウスかキー）で選ぶ。Unity は定型文「どうしたの？」をその場で表示する。PC の応答は待たない。
+2. 本人が声で悩みを話す。PC が話し終わりを確定し、文字起こしと判定を返す。
+3. 判定が「終了」なら、Unity は表示を閉じて待機に戻る。「継続」なら返信を1つ作って表示し、次の発話を待つ。
+4. 手で閉じる・30秒話さない・接続が切れたときも待機に戻る。閉じたあとに届いた結果は表示しない。
+
+## 2. 経路・同意・データ
+
+- ゲートウェイは `127.0.0.1:8765` だけで待ち受ける。LAN には公開しない。
+  PICO は USB の `adb reverse tcp:8765 tcp:8765` で、端末内の `127.0.0.1:8765` からつなぐ。
+- Unity は、本人が「マイクを使う」と「相談中の音声をこのPCへ送る」の両方を許可した場合だけ音声を送る。
+  送るのは相談パネルを開いている間だけ。ボタンを押す前の音声は取らない。
+- 音声・文字起こし・返信の本文は、どちらの側もディスク・ログ・Git に書かない。
+  計測ログは ID・時刻・文字数だけを持つ。セッション終了でメモリ上の会話も捨てる。
+
+## 3. 接続
+
+- `GET /health` → `{"status": "ok" | "loading", "models": {"vad": bool, "asr": bool, "llm": bool}}`。
+  3つとも true のときだけ `ok`。
+- WebSocket `ws://127.0.0.1:8765/v1/consult`。1回の相談（ボタンを押してから閉じるまで）に1本使う。
+  接続が切れたら、ゲートウェイはその相談の音声・ジョブ・会話をすべて捨てる。
+- テキストフレームは UTF-8 の JSON で、`type` を必ず持つ。
+- バイナリフレームは音声。PCM 16 bit little-endian・モノラル・16000 Hz。長さは任意（推奨 512 サンプル）。
+  `ready` を受け取る前の音声を Unity は送らない（必要ならバッファーして `ready` 後に送る）。
+  音声の時刻 `audio_ms` は、この接続で届いたサンプルの累計 ÷ 16。
+
+## 4. Unity → PC
+
+| type | 項目 | 意味 |
+|---|---|---|
+| `hello` | `v`=1, `session_id`, `consent`={`mic`: true, `send_to_pc`: true}, `sample_rate`=16000, `work_context`（省略可・200字以内） | 接続直後に1回。consent がそろわなければ `error`(`consent_required`) を返して切る |
+| `transcribe` | `job_id`, `turn_id`, `utterance_ids`（文字列の配列）, `deadline_ms` | 指定した発話の音声を時刻順につないで文字起こしし、判定する |
+| `generate` | `job_id`, `turn_id`, `deadline_ms`, `context`={`work_context`, `history`, `utterance`} | 返信を1つ作る。`history` は `{role: "assistant"|"user", text}` の古い順、最大6件 |
+| `cancel` | `job_id` | ジョブを取り消す。取り消したジョブの結果は返さない |
+| `displayed` | `job_id`, `turn_id`, `received_to_displayed_ms` | 計測用。結果を受け取ってから画面が変わるまで（Unity の時計）。返信の表示と、終了で閉じたときに送る |
+| `ping` | `client_ms` | 往復時間の計測。相談の開始時と、以後10秒ごと |
+| `bye` | `reason`: `user_closed` / `user_ended` / `no_response` / `error` | 閉じる直前に送る。送らずに切れても同じ扱い |
+
+- `session_id` は相談ごとの新しい GUID、`job_id` はセッション内で一意な文字列、`turn_id` は 1 から始まる整数。いずれも Unity が決める。
+- `deadline_ms` は要求を送ってからの残り時間。既定は `transcribe` 3000、`generate` 5000。
+
+## 5. PC → Unity
+
+| type | 項目 | 意味 |
+|---|---|---|
+| `ready` | `session_id`, `server_ms` | `hello` を受理した |
+| `speech_start` | `utterance_id`, `audio_ms` | 発話が始まった |
+| `utterance_final` | `utterance_id`, `start_audio_ms`, `end_audio_ms` | 話し終わりを確定した |
+| `transcript` | `job_id`, `turn_id`, `text`, `intent`, `timings` | 文字起こしと判定。`intent` は `end` / `continue` / `empty` |
+| `reply` | `job_id`, `turn_id`, `text`, `fallback`, `timings` | 返信。`fallback` は定型文に差し替えたとき true |
+| `error` | `job_id`（省略可）, `code`, `message` | `consent_required` / `bad_request` / `unknown_utterance` / `deadline_exceeded` / `model_unavailable` / `internal` |
+| `pong` | `client_ms`, `server_ms` | `ping` への応答 |
+
+- `utterance_id` はゲートウェイが決める（`u1`, `u2`, …）。
+- 期限を過ぎたジョブは中止し、`error`(`deadline_exceeded`) を返す。結果は返さない。
+- `timings` の値はミリ秒。ゲートウェイの単調時計で、`ready` を送った時刻を 0 とする。
+  - `transcript.timings`: `speech_end`（最後の発話の終端を音声の時刻から換算）, `vad_end`（区間の終わりを検出）, `final`（`utterance_final` を送った）, `asr_start`, `asr_end`, `sent`
+  - `reply.timings`: `llm_start`, `llm_end`, `sent`, `prompt_chars`, `reply_chars`
+
+## 6. 話し終わりの判定（PC）
+
+- Silero VAD（sherpa-onnx 2.0.3、窓 512 サンプル、threshold 0.5、最小無音 0.2 秒、最小発話 0.15 秒、最大 25 秒）で区間を作る。
+- 区間が終わってから 0.5 秒、次の発話が始まらなければ `utterance_final` を送る。
+- 区間が終わった時点で文字起こしを先に始める。その末尾が続きそうな言葉（「けど」「が」「で」「て」「から」「し」「とか」「えっと」「あの」、読点で終わる など）なら、確定を区間の終わりから 1.2 秒まで延ばす。
+- 確定前に次の発話が始まれば、同じ発話として続ける。確定後に始まった発話は新しい `utterance_id` になる。
+
+## 7. 判定（PC）
+
+- `end`: 本人がはっきり終える発話だけ。例「解決した」「もう大丈夫」「一旦自分で考えたい」「自分で考えてみる」「特に困ってない」「今は困っていません」「大丈夫です」「ありがとう、もういいよ」。
+- `continue`: それ以外。逆接や迷い・困りごとが続く発話（「大丈夫だけど、まだ迷ってる」「解決したと思ったけど違った」）は `continue`。
+- `empty`: 文字が空、または「えー」「うーん」「あの」などのつなぎ言葉だけ。
+
+## 8. 返信（PC）
+
+- LFM2.5-1.2B-JP-202606 公式 Q4_K_M を llama.cpp（`llama-server`、CPU）で動かす。temperature 0、短い出力。
+- 指示の要点：相談相手として、本人が自分で考えを進める手がかりか短い問いを日本語の1文で返す。答えを決めつけない。
+  作業の文脈が薄いときは1つだけ聞き返す。前置き・見出し・箇条書きは不要。
+- 入力は指示・作業の文脈・直前のやり取り・今の発話。指示込みで 150〜250 字を目安にし、長い履歴は新しい順に切り詰める。
+- 出力は最初の改行までを使い、前後の空白を除いて 2〜200 字。満たさないときやモデルのエラーでは、
+  `fallback: true` で定型文「いま、どのあたりで手が止まってる？」を返す。
+
+## 9. Unity の状態
+
+| 状態 | 入る条件 | 表示 | 出る条件 |
+|---|---|---|---|
+| 待機 | 起動時、閉じたとき | 相談ボタン | ボタン → 声かけ |
+| 声かけ | ボタン | 「どうしたの？」（即時）、接続・マイク開始 | `ready` → 聞き取り |
+| 聞き取り | `ready`、返信の表示後、聞き返しの後 | 直前の文 ＋「聞いています」 | `utterance_final` → 文字起こし |
+| 文字起こし | `utterance_final` | ＋「考えています」 | `end` → 終了、`empty` → 聞き返し（「ごめん、もう一度聞かせて？」）、`continue` → 生成 |
+| 生成 | `continue` | ＋「考えています」 | `reply` → 返信を表示して次のターンの聞き取り |
+| 終了 | `end`、閉じる操作、無応答、切断 | 閉じる | `bye` を送り、接続・マイクを止め、会話を捨てて待機 |
+
+- 閉じる操作は、どの状態でもパネルの閉じるボタン（Editor では Esc キー）で行える。
+- 聞き取りで 30 秒 `speech_start` がなければ無応答として閉じる。
+- 文字起こし・生成の途中で `speech_start` が来たら、実行中のジョブを `cancel` し、聞き取りに戻る。
+  次の `utterance_final` では、前の発話と新しい発話の ID をまとめて `transcribe` する（同じターンのまま）。
+- 現在の `session_id`・`turn_id`・`job_id` と一致しない結果は表示しない。
+- Unity 側でも期限（`deadline_ms` ＋ 500 ms）を見張る。過ぎたら「ごめん、うまく返せなかった。もう一度話してみて？」を出して聞き取りに戻る。
+- 接続できないときは「PCに接続できません」を表示し、閉じる操作を残す。
+- 推論の呼び出しは Unity の1つの境界（`IConsultInference`）にまとめる。今回は PC 接続の実装だけを作り、PICO 単体の実装は後で差し替える。
+
+## 10. 計測
+
+- ゲートウェイは、ターンごとに1行の JSON を `local_only/metrics/consult-YYYYMMDD.jsonl`（本体のチェックアウト側）に追記する。
+  項目は `session_id`, `turn_id`, `intent`, `fallback`, `speech_end`, `vad_end`, `final`, `asr_start`, `asr_end`, `llm_start`, `llm_end`, `sent`,
+  `rtt_ms`, `received_to_displayed_ms`, `displayed_est`（`sent` ＋ 往復時間の半分 ＋ `received_to_displayed_ms`）, `total_ms`（`displayed_est` − `speech_end`）, `prompt_chars`, `reply_chars`。
+- 目標は `total_ms` が 3000 以下。終了の判定で閉じたターンも同じ式で記録する。
+- Unity はターンごとの内訳を Console（PICO では logcat）に1行で出す。本文は出さない。
