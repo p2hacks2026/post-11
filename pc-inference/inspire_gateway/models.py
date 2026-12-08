@@ -1,0 +1,191 @@
+"""Inference adapters and shared scheduling across consultation sessions."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import os
+from pathlib import Path
+from typing import Protocol
+
+import httpx
+import numpy as np
+import sherpa_onnx
+
+SAMPLE_RATE = 16_000
+WINDOW_SAMPLES = 512
+VAD_BUFFER_SECS = 45
+VAD_BUFFER_SAMPLES = VAD_BUFFER_SECS * SAMPLE_RATE
+LLAMA_URL = "http://127.0.0.1:8090"
+
+
+@dataclass
+class Segment:
+    start_sample: int
+    samples: np.ndarray
+
+    @property
+    def end_sample(self) -> int:
+        return self.start_sample + len(self.samples)
+
+
+class Vad(Protocol):
+    def accept(self, samples: np.ndarray) -> "VadFrame": ...
+    def cut_at(self, end_sample: int) -> Segment | None: ...
+
+
+@dataclass
+class VadFrame:
+    start_sample: int | None
+    segments: list[Segment]
+    has_speech_candidate: bool = False
+
+
+def silero_config(model_path: Path, min_silence_secs: float, min_speech_secs: float):
+    config = sherpa_onnx.VadModelConfig()
+    config.sample_rate = SAMPLE_RATE
+    config.num_threads = 1
+    model = config.silero_vad
+    model.model = str(model_path)
+    model.window_size = WINDOW_SAMPLES
+    model.threshold = 0.5
+    model.min_silence_duration = min_silence_secs
+    model.min_speech_duration = min_speech_secs
+    model.max_speech_duration = 25
+    return config
+
+
+class Silero:
+    def __init__(self, model_path: Path):
+        config = silero_config(model_path, 0.2, 0.15)
+        self.detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=VAD_BUFFER_SECS)
+        # The detector exposes only confirmed speech. Use the same model and
+        # threshold with sub-window durations for a provisional decision.
+        self.candidate = sherpa_onnx.VadModel.create(silero_config(model_path, 0.001, 0.001))
+        self.was_speech = False
+        self.first_unemitted_sample = 0
+
+    def _unemitted(self, segment) -> Segment:
+        start_sample = max(segment.start, self.first_unemitted_sample)
+        samples = np.asarray(segment.samples, dtype=np.float32)
+        return Segment(start_sample, samples[start_sample - segment.start:])
+
+    def cut_at(self, end_sample: int) -> Segment | None:
+        # Silero's max duration lowers the threshold for ending a segment.
+        # Continuous speech can still extend beyond it.
+        active = self._unemitted(self.detector.current_segment)
+        if active.end_sample < end_sample:
+            return None
+        self.first_unemitted_sample = end_sample
+        return Segment(active.start_sample, active.samples[:end_sample - active.start_sample])
+
+    def accept(self, samples: np.ndarray) -> VadFrame:
+        self.detector.accept_waveform(samples)
+        segments = []
+        while not self.detector.empty():
+            segment = self._unemitted(self.detector.front)
+            if segment.samples.size:
+                segments.append(segment)
+            self.detector.pop()
+        is_speech = self.detector.is_speech_detected()
+        start_sample = None
+        if is_speech and (not self.was_speech or segments):
+            start_sample = self.detector.current_segment.start
+        self.was_speech = is_speech
+        return VadFrame(start_sample, segments, self.candidate.is_speech(samples))
+
+
+class Parakeet:
+    def __init__(self, model_dir: Path):
+        self.recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=str(model_dir / "encoder.int8.onnx"),
+            decoder=str(model_dir / "decoder.int8.onnx"),
+            joiner=str(model_dir / "joiner.int8.onnx"),
+            tokens=str(model_dir / "tokens.txt"),
+            model_type="nemo_transducer",
+            num_threads=4,
+        )
+
+    def __call__(self, samples: np.ndarray) -> str:
+        stream = self.recognizer.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, samples)
+        self.recognizer.decode_stream(stream)
+        return stream.result.text.strip()
+
+
+def is_llm_benchmark() -> bool:
+    return os.getenv("INSPIRE_LLM_BENCHMARK") == "1"
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    finish_reason: str
+    prompt_ms: float | None = None
+    cached_tokens: int | None = None
+
+
+class Llama:
+    def __init__(self):
+        self.benchmark = is_llm_benchmark()
+        self.cache_prompt = self.benchmark and os.getenv("INSPIRE_LLM_CACHE_PROMPT") == "true"
+        self.max_tokens = int(os.getenv("INSPIRE_LLM_MAX_TOKENS", "40")) if self.benchmark else 40
+        self.http = httpx.AsyncClient(base_url=LLAMA_URL, timeout=15, trust_env=False)
+
+    async def __call__(self, messages: list[dict[str, str]]) -> Completion:
+        response = await self.http.post("/v1/chat/completions", json={
+            "messages": messages, "temperature": 0, "max_tokens": self.max_tokens,
+            "cache_prompt": self.cache_prompt, "stop": ["\n"],
+        })
+        response.raise_for_status()
+        payload = response.json()
+        choice = payload["choices"][0]
+        reason = choice["finish_reason"]
+        if reason not in ("stop", "length"):
+            raise ValueError("Unexpected llama-server finish reason.")
+        timings = payload.get("timings", {})
+        prompt_ms = timings.get("prompt_ms")
+        cached_tokens = timings.get("cache_n")
+        return Completion(
+            choice["message"]["content"], reason,
+            prompt_ms if isinstance(prompt_ms, (int, float)) else None,
+            cached_tokens if isinstance(cached_tokens, int) else None,
+        )
+
+
+class Inference:
+    def __init__(self, vad_factory, asr, llm, *, benchmark=False):
+        self.vad_factory = vad_factory
+        self.asr = asr
+        self.llm = llm
+        self.benchmark = benchmark
+        self.asr_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
+        self.asr_slot = asyncio.Lock()
+        self.llm_slot = asyncio.Lock()
+
+    async def transcribe(self, samples: np.ndarray, clock) -> tuple[str, float, float]:
+        def decode():
+            start_ms = clock()
+            return self.asr(samples), start_ms, clock()
+
+        # Keep waiting jobs cancellable in asyncio. An active native call
+        # owns the slot until it returns, even if its caller has gone away.
+        await self.asr_slot.acquire()
+        try:
+            active = asyncio.get_running_loop().run_in_executor(self.asr_worker, decode)
+        except BaseException:
+            self.asr_slot.release()
+            raise
+        active.add_done_callback(self._release_asr_slot)
+        return await asyncio.shield(active)
+
+    def _release_asr_slot(self, active: asyncio.Future):
+        self.asr_slot.release()
+        if not active.cancelled():
+            active.exception()
+
+    async def generate(self, messages, clock) -> tuple[Completion, float, float]:
+        async with self.llm_slot:
+            start_ms = clock()
+            return await self.llm(messages), start_ms, clock()
+
+    def close(self):
+        self.asr_worker.shutdown(wait=True, cancel_futures=True)
