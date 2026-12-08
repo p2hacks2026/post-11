@@ -35,10 +35,10 @@ main ─ feat/123-a-schema ─ feat/123-b-repository ─ feat/123-c-handler
 
 ## 2. コミット
 
-### 形式（Conventional Commits）
+### 形式
 
 ```
-<type>(<scope>): <要約>
+<type>: <日本語の一言>
 
 <なぜこの変更が必要か>
 
@@ -52,14 +52,14 @@ main ─ feat/123-a-schema ─ feat/123-b-repository ─ feat/123-c-handler
 | `refactor` | 挙動を変えない改善 | | `test` | テスト |
 | `perf` | 性能改善 | | `build`/`ci`/`chore` | ビルド・CI・雑務 |
 
-`scope` は変更範囲を表す名詞（任意）: `fix(auth):`
-**破壊的変更**は type の後に `!` を付け（`feat(api)!:`）、フッタに `BREAKING CHANGE: <説明>` を書く。**両方**必要。
+**破壊的変更**は type の後に `!` を付け（`feat!:`）、フッタに `BREAKING CHANGE: <説明>` を書く。**両方**必要。
 
 ### 要約行
 
-- **命令形**で書く（`fix token refresh race`。`fixed` / `fixes` / `token refresh fix` は不可）
-- 接頭辞込みで **72字以内**、末尾にピリオドを付けない
-- ファイル名を要約にしない（`update auth.ts` は何も説明していない）
+- 日本語で、「〜を追加」「〜を修正」のような体言止めの**一言**にする（20字程度）
+- **scope は付けない**（`docs(claude):` のような括弧は使わない）
+- 末尾に句点を付けない
+- ファイル名を要約にしない（`auth.ts を更新` は何も説明していない）
 
 ### 本文
 
@@ -81,16 +81,14 @@ main ─ feat/123-a-schema ─ feat/123-b-repository ─ feat/123-c-handler
 | `BREAKING CHANGE: <説明>` | 破壊的変更 |
 
 ```
-fix(auth): resume session before the refresh timer fires
+fix: 復帰直後のログアウトを修正
 
-The refresh timer was scheduled from the token's issued-at time, so a
-suspended tab woke up with an already-expired token and logged the user
-out. Schedule from expires-at and clamp the delay to 5s minimum so a
-clock skew cannot cause a busy loop.
+更新タイマーを発行時刻から数えていたため、スリープから戻ると
+期限切れのトークンで動き、ログアウトしていた。期限時刻から数える。
 
-Fixes: a1b2c3d4e5f6 ("feat(auth): add silent token refresh")
+Fixes: a1b2c3d4e5f6 ("feat: トークンの自動更新を追加")
 Closes: #456
-Assisted-by: Claude Code (claude-opus-5)
+Assisted-by: Claude Code (claude-sonnet-5-5)
 ```
 
 ---
@@ -108,10 +106,8 @@ Google の基準では **100行程度が適正、1000行は過大**。実務上�
 
 ### タイトルと説明
 
-- **タイトルは `<type>(<scope>): <日本語の要約>`**（Squash 時にそのままコミットメッセージになるため）
-  - type は §2 と同じ語彙。scope は省略してよい
-  - 要約は「〜を追加」「〜を修正」のような体言止めで、20字程度
-  - 例: `feat(gesture): 頬杖の検出を追加`
+- **タイトルはコミットの要約行と同じ `<type>: <日本語の一言>`**（Squash 時にそのままコミットメッセージになるため）
+  - 例: `feat: 頬杖の検出を追加`
 - 説明は [PULL_REQUEST_TEMPLATE.md](PULL_REQUEST_TEMPLATE.md) に従う。
   **なぜ / 何を / 人が確認する手順 / 見てほしい点**を必ず書く
 - 作業中は **Draft PR** で出す
@@ -170,7 +166,7 @@ Claude が指摘し、人が根拠を示して反論した／同じ指示を繰�
 ### マージ方法
 
 - **Squash and merge のみ**（ルールセットとリポジトリ設定で強制）。`main` を「1変更1コミット」に保つ。
-  コミットメッセージは PR タイトル（Conventional Commits 形式）＋説明の要点にする。
+  コミットメッセージは PR タイトル（§2 の形式）＋説明の要点にする。
   GitHub が並べる `* fix typo` の羅列をそのまま残さない。
 - マージ後のブランチは自動で削除される。
 
