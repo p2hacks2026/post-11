@@ -7,7 +7,6 @@ namespace Inspire.Consult.Core
         public const string StatusListening = "聞いています";
         public const string StatusThinking = "考えています";
         public const string StatusConsentRequired = "マイクとPCへの送信を許可してください";
-        public const string EmptyRetry = "ごめん、もう一度聞かせて？";
         public const string TimeoutOrErrorRetry = "ごめん、うまく返せなかった。もう一度話してみて？";
         public const string ConnectionFailed = "PCに接続できません";
         public const string MicrophoneUnavailable = "マイクを使えません";

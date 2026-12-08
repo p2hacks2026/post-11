@@ -246,19 +246,42 @@ namespace Inspire.Consult.Tests.Editor
         }
 
         [Test]
-        public void EmptyIntent_ShowsRetryTextAndReturnsToListening()
+        public void EmptyIntent_KeepsCurrentMainTextAndReturnsToListening()
         {
             StartAndReachListening();
 
+            const string previousReply = "まずは配色を2色に絞ってみよう。";
             _inference.RaiseUtteranceFinal("u1", 0, 200, _clock.NowMs);
-            var tr = _inference.SentMessages.OfType<TranscribeMessage>().Single();
-            _inference.RaiseTranscript(tr.job_id, 1, "えーと", ConsultIntents.Empty, _clock.NowMs);
+            var tr1 = _inference.SentMessages.OfType<TranscribeMessage>().Single();
+            _inference.RaiseTranscript(tr1.job_id, 1, "配色で迷っています", ConsultIntents.Continue, _clock.NowMs);
+            var gen1 = _inference.SentMessages.OfType<GenerateMessage>().Single();
+            _inference.RaiseReply(gen1.job_id, 1, previousReply, false, _clock.NowMs);
+            _displayTracker.CompleteNext();
+
+            Assert.That(_sm.GetViewModel().MainText, Is.EqualTo(previousReply));
+            Assert.That(_sm.CurrentTurnId, Is.EqualTo(2));
+
+            _clock.Advance(20000);
+            _sm.Tick();
+            _inference.RaiseUtteranceFinal("u2", 20000, 20200, _clock.NowMs);
+            var tr2 = _inference.SentMessages.OfType<TranscribeMessage>().Last();
+            _inference.RaiseTranscript(tr2.job_id, 2, string.Empty, ConsultIntents.Empty, _clock.NowMs);
 
             var vm = _sm.GetViewModel();
             Assert.That(vm.State, Is.EqualTo(ConsultState.Listening));
-            Assert.That(vm.MainText, Is.EqualTo(ConsultTexts.EmptyRetry));
+            Assert.That(vm.MainText, Is.EqualTo(previousReply));
             Assert.That(vm.StatusText, Is.EqualTo(ConsultTexts.StatusListening));
-            Assert.That(_sm.CurrentTurnId, Is.EqualTo(2));
+            Assert.That(_sm.CurrentTurnId, Is.EqualTo(3));
+            Assert.That(_inference.SentMessages.OfType<GenerateMessage>().Count(), Is.EqualTo(1));
+
+            // No-response timer is restarted from the empty transcript handling time.
+            _clock.Advance(29999);
+            _sm.Tick();
+            Assert.That(_sm.State, Is.EqualTo(ConsultState.Listening));
+
+            _clock.Advance(1);
+            _sm.Tick();
+            Assert.That(_sm.State, Is.EqualTo(ConsultState.Idle));
         }
 
         [Test]

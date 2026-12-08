@@ -375,7 +375,7 @@ namespace Inspire.Consult.Core
                     HandleEndIntent(message, receivedAtMs);
                     break;
                 case ConsultIntents.Empty:
-                    ResetTurnAndReturnToListening(ConsultTexts.EmptyRetry);
+                    ResetTurnAndReturnToListening();
                     break;
                 case ConsultIntents.Continue:
                     StartGenerate(message.text ?? string.Empty);
@@ -610,7 +610,7 @@ namespace Inspire.Consult.Core
             ResetTurnAndReturnToListening(ConsultTexts.TimeoutOrErrorRetry);
         }
 
-        private void ResetTurnAndReturnToListening(string messageText)
+        private void ResetTurnAndReturnToListening(string mainTextOverride = null)
         {
             ActiveJobId = string.Empty;
             _jobDeadlineMs = null;
@@ -619,7 +619,11 @@ namespace Inspire.Consult.Core
             _lastTranscriptTimings = null;
             CurrentTurnId++;
 
-            _mainText = messageText;
+            if (mainTextOverride != null)
+            {
+                _mainText = mainTextOverride;
+            }
+
             EnterListening(restartNoResponseTimer: true);
         }
 
