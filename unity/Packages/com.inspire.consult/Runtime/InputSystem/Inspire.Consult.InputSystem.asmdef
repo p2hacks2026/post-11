@@ -1,0 +1,26 @@
+{
+  "name": "Inspire.Consult.InputSystem",
+  "rootNamespace": "Inspire.Consult.InputSystemBridge",
+  "references": [
+    "Inspire.Consult",
+    "Unity.InputSystem"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "INSPIRE_CONSULT_INPUT_SYSTEM",
+    "ENABLE_INPUT_SYSTEM"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.inputsystem",
+      "expression": "",
+      "define": "INSPIRE_CONSULT_INPUT_SYSTEM"
+    }
+  ],
+  "noEngineReferences": false
+}
