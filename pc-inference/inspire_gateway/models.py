@@ -2,6 +2,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 from typing import Protocol
@@ -123,32 +124,84 @@ class Completion:
     cached_tokens: int | None = None
 
 
+def _parse_stream_chunk(
+    payload_text: str,
+) -> tuple[str | None, str | None, float | None, int | None]:
+    payload = json.loads(payload_text)
+    if "error" in payload:
+        raise ValueError("llama-server returned a stream error.")
+
+    content = None
+    finish_reason = None
+    choices = payload.get("choices") or []
+    if choices:
+        choice = choices[0]
+        delta = choice.get("delta") or {}
+        raw_content = delta.get("content")
+        if isinstance(raw_content, str):
+            content = raw_content
+        if choice.get("finish_reason") is not None:
+            finish_reason = choice["finish_reason"]
+
+    prompt_ms = None
+    cached_tokens = None
+    timings = payload.get("timings")
+    if isinstance(timings, dict):
+        raw_prompt_ms = timings.get("prompt_ms")
+        if isinstance(raw_prompt_ms, (int, float)) and not isinstance(raw_prompt_ms, bool):
+            prompt_ms = raw_prompt_ms
+        raw_cached_tokens = timings.get("cache_n")
+        if isinstance(raw_cached_tokens, int) and not isinstance(raw_cached_tokens, bool):
+            cached_tokens = raw_cached_tokens
+
+    return content, finish_reason, prompt_ms, cached_tokens
+
+
 class Llama:
-    def __init__(self):
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.benchmark = is_llm_benchmark()
         self.cache_prompt = self.benchmark and os.getenv("INSPIRE_LLM_CACHE_PROMPT") == "true"
         self.max_tokens = int(os.getenv("INSPIRE_LLM_MAX_TOKENS", "40")) if self.benchmark else 40
-        self.http = httpx.AsyncClient(base_url=LLAMA_URL, timeout=15, trust_env=False)
+        self.http = httpx.AsyncClient(
+            base_url=LLAMA_URL, timeout=15, trust_env=False, transport=transport,
+        )
 
     async def __call__(self, messages: list[dict[str, str]]) -> Completion:
-        response = await self.http.post("/v1/chat/completions", json={
-            "messages": messages, "temperature": 0, "max_tokens": self.max_tokens,
-            "cache_prompt": self.cache_prompt, "stop": ["\n"],
-        })
-        response.raise_for_status()
-        payload = response.json()
-        choice = payload["choices"][0]
-        reason = choice["finish_reason"]
-        if reason not in ("stop", "length"):
+        parts: list[str] = []
+        finish_reason: str | None = None
+        prompt_ms: float | None = None
+        cached_tokens: int | None = None
+        has_done_marker = False
+        async with self.http.stream(
+            "POST",
+            "/v1/chat/completions",
+            json={
+                "messages": messages, "temperature": 0, "max_tokens": self.max_tokens,
+                "cache_prompt": self.cache_prompt, "stop": ["\n"], "stream": True,
+            },
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload_text = line[5:].strip()
+                if not payload_text or has_done_marker:
+                    continue
+                if payload_text == "[DONE]":
+                    has_done_marker = True
+                    continue
+                content, chunk_reason, chunk_prompt_ms, chunk_cached = _parse_stream_chunk(payload_text)
+                if content:
+                    parts.append(content)
+                if chunk_reason is not None:
+                    finish_reason = chunk_reason
+                if chunk_prompt_ms is not None:
+                    prompt_ms = chunk_prompt_ms
+                if chunk_cached is not None:
+                    cached_tokens = chunk_cached
+        if not has_done_marker or finish_reason not in ("stop", "length"):
             raise ValueError("Unexpected llama-server finish reason.")
-        timings = payload.get("timings", {})
-        prompt_ms = timings.get("prompt_ms")
-        cached_tokens = timings.get("cache_n")
-        return Completion(
-            choice["message"]["content"], reason,
-            prompt_ms if isinstance(prompt_ms, (int, float)) else None,
-            cached_tokens if isinstance(cached_tokens, int) else None,
-        )
+        return Completion("".join(parts), finish_reason, prompt_ms, cached_tokens)
 
 
 class Inference:
