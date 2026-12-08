@@ -1,0 +1,33 @@
+# 改行コードをそろえる(Mac / Windows 混在チームでの差分ノイズ防止)
+* text=auto
+
+# Unity の YAML はテキストとして扱い、マージは Unity の Smart Merge(UnityYAMLMerge)に任せられるようにする
+*.unity     text eol=lf merge=unityyamlmerge
+*.prefab    text eol=lf merge=unityyamlmerge
+*.mat       text eol=lf merge=unityyamlmerge
+*.anim      text eol=lf merge=unityyamlmerge
+*.controller text eol=lf merge=unityyamlmerge
+*.meta      text eol=lf
+*.cs        text diff=csharp
+*.inputactions text eol=lf
+*.asmdef    text eol=lf
+*.json      text eol=lf
+
+# バイナリ
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.psd binary
+*.tga binary
+*.exr binary
+*.hdr binary
+*.fbx binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.mp4 binary
+*.ttf binary
+*.otf binary
+*.aar binary
+*.so binary
+*.dll binary
