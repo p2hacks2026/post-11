@@ -8,10 +8,8 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import httpx
 import numpy as np
 
-from .language import make_prompt
 from .metrics import append_metric
 from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
-from .protocol import Context
 from .resources import local_only
 from .session import Consultation
 
@@ -19,14 +17,17 @@ LOGGER = logging.getLogger(__name__)
 
 
 def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
-    models = dict.fromkeys(("vad", "asr", "llm"), inference is not None)
+    models = dict.fromkeys(("vad", "asr"), inference is not None)
     ready_inference = inference
 
     @asynccontextmanager
     async def lifespan(_app):
         nonlocal ready_inference
         if inference is not None:
-            yield
+            try:
+                yield
+            finally:
+                await inference.wait_for_prime()
             return
         model_dir = local_only() / "llm" / "models"
         llama = Llama()
@@ -45,7 +46,6 @@ def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
                 await active_inference.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), lambda: 0)
                 models["asr"] = True
                 await warm_llama(llama)
-                models["llm"] = True
                 ready_inference = active_inference
             except Exception:
                 LOGGER.error("Inference model initialization failed.")
@@ -57,6 +57,7 @@ def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
             loading.cancel()
             await asyncio.gather(loading, return_exceptions=True)
             if active_inference is not None:
+                await active_inference.wait_for_prime()
                 await asyncio.to_thread(active_inference.close)
             await llama.http.aclose()
 
@@ -64,7 +65,8 @@ def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
 
     @app.get("/health")
     async def health():
-        return {"status": "ok" if all(models.values()) else "loading", "models": models}
+        readiness = {**models, "llm": ready_inference is not None and ready_inference.llm_ready}
+        return {"status": "ok" if all(readiness.values()) else "loading", "models": readiness}
 
     @app.websocket("/v1/consult")
     async def consult(websocket: WebSocket):
@@ -87,4 +89,4 @@ async def warm_llama(llama: Llama):
             except httpx.RequestError:
                 pass
             await asyncio.sleep(0.25)
-        await llama(make_prompt(Context(work_context="", history=[], utterance="少し迷っています。")))
+        await llama.prime()

@@ -28,6 +28,8 @@ Set-Location pc-inference
 
 `adb.exe` は PATH から探し、見つからなければ Unity 6000.3.30f1 の Android SDK を使います。USB をつなぎ直した場合は転送設定を確認します。
 
+ウォームアップ後も、次の生成を試して `/health` の `models.llm` が `false` のままなら、ゲートウェイを再起動します。
+
 ## 単体テストと固定 WAV で確認する
 
 `pc-inference` から実行します。単体テストはスタブを使います。固定 WAV の確認は `/health` が `ok` になってから実行します。
@@ -55,7 +57,7 @@ Set-Location pc-inference
 Get-Process -Name 'clang++','Unity','UnityShaderCompiler' -ErrorAction SilentlyContinue
 ```
 
-通常起動では生成上限を40トークンとし、プロンプトキャッシュを無効にします。固定の合成音声で生成設定を比較する場合に限り、起動前に `INSPIRE_LLM_BENCHMARK=1`、`INSPIRE_LLM_CACHE_PROMPT=true` または `false`、`INSPIRE_LLM_MAX_TOKENS` を設定します。このモードでは終了理由と生成時間をコンソールに出します。
+生成は temperature 0、上限60トークンで、最初の改行で止めます。起動時と相談終了時に、指示文と会話例だけを llama-server のスロットに読み込ませます。各ターンはその固定部分を再利用します。スロット外の RAM キャッシュは無効にしています。`INSPIRE_LLM_BENCHMARK=1` を指定すると、終了理由と生成時間などの計測値をコンソールに出します。
 
 ## データの扱い
 

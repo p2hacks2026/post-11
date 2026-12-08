@@ -3,6 +3,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Protocol
@@ -11,11 +12,16 @@ import httpx
 import numpy as np
 import sherpa_onnx
 
+from .language import fixed_messages
+
+LOGGER = logging.getLogger(__name__)
+
 SAMPLE_RATE = 16_000
 WINDOW_SAMPLES = 512
 VAD_BUFFER_SECS = 45
 VAD_BUFFER_SAMPLES = VAD_BUFFER_SECS * SAMPLE_RATE
 LLAMA_URL = "http://127.0.0.1:8090"
+PRIME_RETRY_DELAYS_SECS = (0.5, 1, 2)
 
 
 @dataclass
@@ -160,11 +166,28 @@ def _parse_stream_chunk(
 class Llama:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.benchmark = is_llm_benchmark()
-        self.cache_prompt = self.benchmark and os.getenv("INSPIRE_LLM_CACHE_PROMPT") == "true"
-        self.max_tokens = int(os.getenv("INSPIRE_LLM_MAX_TOKENS", "40")) if self.benchmark else 40
+        self.fixed_prompt: str | None = None
         self.http = httpx.AsyncClient(
             base_url=LLAMA_URL, timeout=15, trust_env=False, transport=transport,
         )
+
+    async def prime(self) -> None:
+        if self.fixed_prompt is None:
+            rendered = []
+            for dummy in ("A", "B"):
+                messages = [*fixed_messages(), {"role": "user", "content": dummy}]
+                response = await self.http.post("/apply-template", json={"messages": messages})
+                response.raise_for_status()
+                rendered.append(response.json()["prompt"])
+            fixed_prompt = os.path.commonprefix(rendered)
+            if not fixed_prompt.endswith("<|im_start|>user\n"):
+                raise ValueError("Unexpected llama-server chat template.")
+            self.fixed_prompt = fixed_prompt
+
+        response = await self.http.post("/completion", json={
+            "prompt": self.fixed_prompt, "n_predict": 0, "cache_prompt": True,
+        })
+        response.raise_for_status()
 
     async def __call__(self, messages: list[dict[str, str]]) -> Completion:
         parts: list[str] = []
@@ -176,8 +199,8 @@ class Llama:
             "POST",
             "/v1/chat/completions",
             json={
-                "messages": messages, "temperature": 0, "max_tokens": self.max_tokens,
-                "cache_prompt": self.cache_prompt, "stop": ["\n"], "stream": True,
+                "messages": messages, "temperature": 0, "max_tokens": 60,
+                "cache_prompt": True, "stop": ["\n"], "stream": True,
             },
         ) as response:
             response.raise_for_status()
@@ -213,6 +236,8 @@ class Inference:
         self.asr_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
         self.asr_slot = asyncio.Lock()
         self.llm_slot = asyncio.Lock()
+        self.prime_tasks: set[asyncio.Task] = set()
+        self.llm_ready = True
 
     async def transcribe(self, samples: np.ndarray, clock) -> tuple[str, float, float]:
         def decode():
@@ -236,9 +261,51 @@ class Inference:
             active.exception()
 
     async def generate(self, messages, clock) -> tuple[Completion, float, float]:
+        while True:
+            async with self.llm_slot:
+                if not self._has_pending_prime() and not self.llm_ready:
+                    self.llm_ready = await self._try_prime()
+                    if not self.llm_ready:
+                        raise RuntimeError("LLM cache cleanup is still pending.")
+                # Another cleanup may have been scheduled while recovery was awaiting HTTP.
+                if not self._has_pending_prime():
+                    start_ms = clock()
+                    return await self.llm(messages), start_ms, clock()
+            await self.wait_for_prime()
+
+    def _has_pending_prime(self) -> bool:
+        # A finished task's discard callback may still be queued.
+        return any(not task.done() for task in self.prime_tasks)
+
+    def prime_after_consultation(self):
+        task = asyncio.create_task(self._prime_llm())
+        self.prime_tasks.add(task)
+        task.add_done_callback(self.prime_tasks.discard)
+
+    async def _prime_llm(self):
         async with self.llm_slot:
-            start_ms = clock()
-            return await self.llm(messages), start_ms, clock()
+            for delay_secs in (0, *PRIME_RETRY_DELAYS_SECS):
+                if delay_secs:
+                    await asyncio.sleep(delay_secs)
+                if await self._try_prime():
+                    self.llm_ready = True
+                    return
+            self.llm_ready = False
+            LOGGER.warning(
+                "LLM cache cleanup failed. Generation is paused pending cleanup. "
+                "Restart the gateway to stop llama-server and clear its memory."
+            )
+
+    async def _try_prime(self) -> bool:
+        try:
+            await self.llm.prime()
+        except Exception:
+            LOGGER.warning("Could not prime the LLM cache.")
+            return False
+        return True
+
+    async def wait_for_prime(self):
+        await asyncio.gather(*(asyncio.shield(task) for task in self.prime_tasks))
 
     def close(self):
         self.asr_worker.shutdown(wait=True, cancel_futures=True)

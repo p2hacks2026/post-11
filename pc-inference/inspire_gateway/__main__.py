@@ -6,7 +6,6 @@ import subprocess
 import uvicorn
 
 from .app import create_app
-from .models import is_llm_benchmark
 from .resources import local_only
 
 
@@ -16,22 +15,24 @@ def check_ports():
             probe.bind(("127.0.0.1", port))
 
 
+def llama_args(port: int) -> list[str]:
+    assets = local_only() / "llm"
+    return [
+        str(assets / "bin/llama/llama-server.exe"),
+        "-m", str(assets / "models/LFM2.5-1.2B-JP-202606-Q4_K_M.gguf"),
+        "--host", "127.0.0.1", "--port", str(port), "-c", "4096", "-t", "4", "-ngl", "0",
+        "--parallel", "1", "--reasoning", "off", "--offline", "--no-webui", "--cache-ram", "0",
+        "--checkpoint-min-step", "0",
+    ]
+
+
 def main():
     # Uvicorn re-raises Windows console signals after shutdown. Convert
     # Ctrl+Break to a Python interrupt so the subprocess cleanup still runs.
     signal.signal(signal.SIGBREAK, signal.default_int_handler)
     check_ports()
-    assets = local_only() / "llm"
-    llama_args = [
-        str(assets / "bin/llama/llama-server.exe"),
-        "-m", str(assets / "models/LFM2.5-1.2B-JP-202606-Q4_K_M.gguf"),
-        "--host", "127.0.0.1", "--port", "8090", "-c", "4096", "-t", "4", "-ngl", "0",
-        "--parallel", "1", "--reasoning", "off", "--offline", "--no-webui",
-    ]
-    if not is_llm_benchmark():
-        llama_args.extend(["--no-cache-prompt", "--cache-ram", "0"])
     llama = subprocess.Popen(
-        llama_args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        llama_args(8090), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     try:

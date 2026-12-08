@@ -77,6 +77,8 @@ class Consultation:
             self.is_closed = True
             for job in self.jobs.values():
                 job.cancel()
+            if self.session_id is not None and self.inference is not None:
+                self.inference.prime_after_consultation()
             if self.audio is not None:
                 self.audio.close()
             await asyncio.gather(*self.jobs.values(), return_exceptions=True)

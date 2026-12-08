@@ -64,7 +64,7 @@ def test_llama_stream_assembles_text_finish_reason_and_timings():
                 {"choices": [{"index": 0, "delta": {"content": "どこで止まってる？"}, "finish_reason": None}]},
                 {
                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                    "timings": {"prompt_ms": 123.5, "cache_n": 0},
+                    "timings": {"prompt_ms": 123.5, "cache_n": 357},
                 },
                 "data: [DONE]",
             )
@@ -75,14 +75,49 @@ def test_llama_stream_assembles_text_finish_reason_and_timings():
             completion = await llama([{"role": "user", "content": "迷っています。"}])
             assert seen_body["stream"] is True
             assert seen_body["stop"] == ["\n"]
+            assert seen_body["cache_prompt"] is True
+            assert seen_body["temperature"] == 0
+            assert seen_body["max_tokens"] == 60
             assert completion == Completion(
                 text="まずどこで止まってる？",
                 finish_reason="stop",
                 prompt_ms=123.5,
-                cached_tokens=0,
+                cached_tokens=357,
             )
         finally:
             await llama.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_prime_renders_fixed_prompt_once_and_reuses_it():
+    async def run():
+        requests = []
+        fixed_prompt = "固定部分<|im_start|>user\n"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            requests.append((request.url.path, payload))
+            if request.url.path == "/apply-template":
+                return httpx.Response(200, json={
+                    "prompt": fixed_prompt + payload["messages"][-1]["content"],
+                })
+            return httpx.Response(200, json={})
+
+        llama = Llama(transport=httpx.MockTransport(handler))
+        try:
+            await llama.prime()
+            await llama.prime()
+        finally:
+            await llama.http.aclose()
+
+        first, second, *primes = requests
+        assert first[0] == second[0] == "/apply-template"
+        assert first[1]["messages"][:-1] == second[1]["messages"][:-1]
+        assert first[1]["messages"][-1] != second[1]["messages"][-1]
+        assert primes == [
+            ("/completion", {"prompt": fixed_prompt, "n_predict": 0, "cache_prompt": True}),
+        ] * 2
 
     asyncio.run(run())
 
@@ -225,6 +260,131 @@ def test_asr_slot_releases_when_asr_raises():
             await asyncio.sleep(0)
             assert not inference.asr_slot.locked()
         finally:
+            inference.close()
+
+    asyncio.run(run())
+
+
+class OrderedLlm:
+    def __init__(self):
+        self.slot = asyncio.Lock()
+        self.generation_started = asyncio.Event()
+        self.generation_cancelled = asyncio.Event()
+        self.release_generation = asyncio.Event()
+        self.prime_started = asyncio.Event()
+        self.release_prime = asyncio.Event()
+        self.calls = []
+
+    async def __call__(self, name):
+        assert not self.slot.locked()
+        async with self.slot:
+            self.calls.append(name)
+            if name == "old":
+                self.generation_started.set()
+                try:
+                    await self.release_generation.wait()
+                except asyncio.CancelledError:
+                    self.generation_cancelled.set()
+                    await self.release_generation.wait()
+                    raise
+            return Completion("いいね。", "stop")
+
+    async def prime(self):
+        assert not self.slot.locked()
+        async with self.slot:
+            self.calls.append("prime")
+            self.prime_started.set()
+            await self.release_prime.wait()
+
+
+def test_prime_waits_for_cancelled_generation_to_release_slot():
+    async def run():
+        llm = OrderedLlm()
+        inference = Inference(None, None, llm)
+        try:
+            async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+                old = group.create_task(inference.generate("old", lambda: 0))
+                await llm.generation_started.wait()
+                old.cancel()
+                await llm.generation_cancelled.wait()
+                inference.prime_after_consultation()
+                await asyncio.sleep(0)
+                assert llm.calls == ["old"]
+                llm.release_generation.set()
+                await llm.prime_started.wait()
+                assert old.cancelled()
+                llm.release_prime.set()
+                await inference.wait_for_prime()
+        finally:
+            llm.release_generation.set()
+            llm.release_prime.set()
+            await inference.wait_for_prime()
+            inference.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("queued_before_prime", [True, False], ids=["queued", "new-consultation"])
+def test_prime_runs_before_next_generation(queued_before_prime):
+    async def run():
+        llm = OrderedLlm()
+        inference = Inference(None, None, llm)
+        waiting = asyncio.Event()
+
+        async def next_generation():
+            waiting.set()
+            return await inference.generate("next", lambda: 0)
+
+        try:
+            async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+                if queued_before_prime:
+                    group.create_task(inference.generate("old", lambda: 0))
+                    await llm.generation_started.wait()
+                    next_turn = group.create_task(next_generation())
+                    await waiting.wait()
+                inference.prime_after_consultation()
+                llm.release_generation.set()
+                await llm.prime_started.wait()
+                if not queued_before_prime:
+                    next_turn = group.create_task(next_generation())
+                    await waiting.wait()
+                assert not next_turn.done()
+                assert llm.calls[-1] == "prime"
+                assert "next" not in llm.calls
+                llm.release_prime.set()
+                await next_turn
+            assert llm.calls[-2:] == ["prime", "next"]
+        finally:
+            llm.release_generation.set()
+            llm.release_prime.set()
+            await inference.wait_for_prime()
+            inference.close()
+
+    asyncio.run(run())
+
+
+def test_transient_prime_failure_is_retried_before_generation(monkeypatch):
+    monkeypatch.setattr("inspire_gateway.models.PRIME_RETRY_DELAYS_SECS", (0.001, 0, 0))
+
+    class FlakyLlm(OrderedLlm):
+        async def prime(self):
+            if not self.calls:
+                self.calls.append("failed prime")
+                raise RuntimeError("upstream unavailable")
+            await super().prime()
+
+    async def run():
+        llm = FlakyLlm()
+        inference = Inference(None, None, llm)
+        try:
+            llm.release_prime.set()
+            inference.prime_after_consultation()
+            completion, _, _ = await asyncio.wait_for(inference.generate("next", lambda: 0), 2)
+            assert completion.finish_reason == "stop"
+            assert llm.calls == ["failed prime", "prime", "next"]
+            assert inference.llm_ready is True
+        finally:
+            await inference.wait_for_prime()
             inference.close()
 
     asyncio.run(run())
