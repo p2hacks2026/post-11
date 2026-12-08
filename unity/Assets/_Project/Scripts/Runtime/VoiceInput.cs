@@ -127,7 +127,7 @@ namespace KomariAR
         {
             if (state == State.Recognizing)
                 return;
-            if (m_Routine == null && state == State.Idle && !Microphone.IsRecording(m_Device) && m_Clip == null)
+            if (!HasActiveRecordingOrRoutine)
                 return;
 
             StopRecordingImmediate();
@@ -136,21 +136,31 @@ namespace KomariAR
 
         void OnDisable()
         {
-            StopRecordingImmediate();
+            if (HasActiveRecordingOrRoutine)
+                StopRecordingImmediate();
             SetState(State.Idle);
         }
 
+        bool HasActiveRecordingOrRoutine => m_Routine != null || m_Clip != null;
+
         void StopRecordingImmediate()
         {
+            if (!HasActiveRecordingOrRoutine)
+                return;
+
             if (m_Routine != null)
+            {
                 StopCoroutine(m_Routine);
-            m_Routine = null;
+                m_Routine = null;
+            }
+
             m_StopRequested = false;
             m_OnResult = null;
-            if (Microphone.IsRecording(m_Device))
-                Microphone.End(m_Device);
+
+            // 自分が始めた録音（m_Clip 保持中）だけ止め、他機能（相談など）の録音は止めない。
             if (m_Clip != null)
             {
+                Microphone.End(m_Device);
                 Destroy(m_Clip);
                 m_Clip = null;
             }

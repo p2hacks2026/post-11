@@ -31,25 +31,24 @@ namespace KomariAR
 
         public void HandleConsultStateChanged(ConsultState state)
         {
-            if (state != ConsultState.Idle)
+            if (state == ConsultState.Idle)
             {
-                if (!isBlockingVoiceInput)
-                {
-                    isBlockingVoiceInput = true;
-                    m_VoiceInput?.SetBlocked(true);
-                }
-
-                // 相談開始の瞬間に聞き取り中であれば、相談の録音開始より先に停止する。
-                m_VoiceInput?.CancelListening();
+                ReleaseBlock();
                 return;
             }
 
-            ReleaseBlock();
+            if (isBlockingVoiceInput)
+                return;
+
+            isBlockingVoiceInput = true;
+            m_VoiceInput?.SetBlocked(true);
+            // ブロック開始時（相談開始の瞬間）にだけ聞き取り中を止める。
+            m_VoiceInput?.CancelListening();
         }
 
         public void ReleaseBlock()
         {
-            if (!isBlockingVoiceInput && (m_VoiceInput == null || !m_VoiceInput.IsBlocked))
+            if (!isBlockingVoiceInput)
                 return;
 
             isBlockingVoiceInput = false;
