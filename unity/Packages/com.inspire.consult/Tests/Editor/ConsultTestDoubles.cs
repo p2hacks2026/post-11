@@ -54,6 +54,8 @@ namespace Inspire.Consult.Tests.Editor
         public bool IsConnected { get; private set; }
         public List<ConsultMessage> SentMessages { get; } = new List<ConsultMessage>();
         public List<byte[]> SentAudioChunks { get; } = new List<byte[]>();
+        public List<string> ClosingOperations { get; } = new List<string>();
+        public int BeginClosingCount { get; private set; }
         public int DisconnectCount { get; private set; }
 
         public event Action<ReadyMessage, double> OnReady;
@@ -80,14 +82,31 @@ namespace Inspire.Consult.Tests.Editor
         public void SendTranscribe(TranscribeMessage message) => SentMessages.Add(message);
         public void SendGenerate(GenerateMessage message) => SentMessages.Add(message);
         public void SendCancel(CancelMessage message) => SentMessages.Add(message);
-        public void SendDisplayed(DisplayedMessage message) => SentMessages.Add(message);
+        public void SendDisplayed(DisplayedMessage message)
+        {
+            ClosingOperations.Add("Displayed");
+            SentMessages.Add(message);
+        }
+
         public void SendPing(PingMessage message) => SentMessages.Add(message);
-        public void SendBye(ByeMessage message) => SentMessages.Add(message);
+
+        public void BeginClosing()
+        {
+            BeginClosingCount++;
+            ClosingOperations.Add("BeginClosing");
+        }
+
+        public void SendBye(ByeMessage message)
+        {
+            ClosingOperations.Add("Bye");
+            SentMessages.Add(message);
+        }
 
         public void Disconnect()
         {
             IsConnected = false;
             DisconnectCount++;
+            ClosingOperations.Add("Disconnect");
         }
 
         public void PumpEvents()

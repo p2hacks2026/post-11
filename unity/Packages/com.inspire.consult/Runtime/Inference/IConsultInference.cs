@@ -24,6 +24,7 @@ namespace Inspire.Consult.Inference
         void SendCancel(CancelMessage message);
         void SendDisplayed(DisplayedMessage message);
         void SendPing(PingMessage message);
+        void BeginClosing();
         void SendBye(ByeMessage message);
         void Disconnect();
         void PumpEvents();
