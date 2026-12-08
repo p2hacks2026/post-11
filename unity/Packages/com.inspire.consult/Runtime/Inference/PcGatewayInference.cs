@@ -63,10 +63,26 @@ namespace Inspire.Consult.Inference
                     return;
                 }
 
-                SendQueue.BeginGracefulClose();
+                SendQueue.BeginGracefulClose(completeWhenDrained: true);
                 try
                 {
                     Cts.CancelAfter(timeoutMs);
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            public void TryCancel()
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                try
+                {
+                    Cts.Cancel();
                 }
                 catch (ObjectDisposedException)
                 {
@@ -81,13 +97,7 @@ namespace Inspire.Consult.Inference
                 }
 
                 SendQueue.Abort();
-                try
-                {
-                    Cts.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
+                TryCancel();
             }
 
             public void Dispose()
@@ -106,12 +116,15 @@ namespace Inspire.Consult.Inference
                 {
                 }
 
-                try
+                if (Socket.State != WebSocketState.Closed && Socket.State != WebSocketState.Aborted)
                 {
-                    Socket.Abort();
-                }
-                catch
-                {
+                    try
+                    {
+                        Socket.Abort();
+                    }
+                    catch
+                    {
+                    }
                 }
 
                 Socket.Dispose();
@@ -124,23 +137,12 @@ namespace Inspire.Consult.Inference
         private readonly IConsultClock _clock;
         private readonly int _connectTimeoutMs;
         private readonly ConcurrentQueue<IncomingEvent> _incomingEvents = new ConcurrentQueue<IncomingEvent>();
-        private readonly object _connectionLock = new object();
+        private readonly GatewayConnectionTracker<ActiveConnection> _connections =
+            new GatewayConnectionTracker<ActiveConnection>();
 
-        private ActiveConnection _connection;
-        private int _activeConnectionId;
-        private bool _isConnected;
         private bool _disposed;
 
-        public bool IsConnected
-        {
-            get
-            {
-                lock (_connectionLock)
-                {
-                    return _isConnected;
-                }
-            }
-        }
+        public bool IsConnected => _connections.IsConnected;
 
         public event Action<ReadyMessage, double> OnReady;
         public event Action<SpeechStartMessage, double> OnSpeechStart;
@@ -174,19 +176,11 @@ namespace Inspire.Consult.Inference
                 throw new ArgumentNullException(nameof(hello));
             }
 
-            DisconnectInternal(gracefulClose: false);
-
             var helloJson = ConsultMessageSerializer.Serialize(hello);
             var helloBytes = Encoding.UTF8.GetBytes(helloJson);
 
-            ActiveConnection conn;
-            lock (_connectionLock)
-            {
-                var id = Interlocked.Increment(ref _activeConnectionId);
-                conn = new ActiveConnection(id);
-                _connection = conn;
-                _isConnected = false;
-            }
+            var conn = _connections.ActivateNew(id => new ActiveConnection(id), out var previous);
+            previous?.Abort();
 
             _ = Task.Run(() => RunConnectionAsync(conn, helloBytes));
         }
@@ -201,7 +195,7 @@ namespace Inspire.Consult.Inference
             var copy = new byte[pcm16LeMono16k.Length];
             Buffer.BlockCopy(pcm16LeMono16k, 0, copy, 0, pcm16LeMono16k.Length);
 
-            var conn = GetActiveConnection();
+            var conn = _connections.GetActive();
             conn?.SendQueue.EnqueueAudio(copy);
         }
 
@@ -210,6 +204,13 @@ namespace Inspire.Consult.Inference
         public void SendCancel(CancelMessage message) => EnqueueControlJson(message, GatewayFrameKind.NormalControl);
         public void SendDisplayed(DisplayedMessage message) => EnqueueControlJson(message, GatewayFrameKind.ClosingControl);
         public void SendPing(PingMessage message) => EnqueueControlJson(message, GatewayFrameKind.NormalControl);
+
+        public void BeginClosing()
+        {
+            var conn = _connections.GetActive();
+            conn?.SendQueue.BeginGracefulClose(completeWhenDrained: false);
+        }
+
         public void SendBye(ByeMessage message)
         {
             if (message == null)
@@ -219,7 +220,7 @@ namespace Inspire.Consult.Inference
 
             var json = ConsultMessageSerializer.Serialize(message);
             var bytes = Encoding.UTF8.GetBytes(json);
-            var conn = GetActiveConnection();
+            var conn = _connections.GetActive();
             conn?.SendQueue.EnqueueByeAndBeginClose(bytes);
         }
 
@@ -230,7 +231,7 @@ namespace Inspire.Consult.Inference
 
         public void PumpEvents()
         {
-            var activeId = Volatile.Read(ref _activeConnectionId);
+            var activeId = _connections.ActiveConnectionId;
             while (_incomingEvents.TryDequeue(out var evt))
             {
                 if (evt.ConnectionId != activeId)
@@ -262,51 +263,13 @@ namespace Inspire.Consult.Inference
 
             var json = ConsultMessageSerializer.Serialize(message);
             var bytes = Encoding.UTF8.GetBytes(json);
-            var conn = GetActiveConnection();
+            var conn = _connections.GetActive();
             conn?.SendQueue.EnqueueControl(bytes, kind);
-        }
-
-        private ActiveConnection GetActiveConnection()
-        {
-            lock (_connectionLock)
-            {
-                return _connection;
-            }
-        }
-
-        private bool IsActiveConnection(ActiveConnection conn)
-        {
-            lock (_connectionLock)
-            {
-                return ReferenceEquals(_connection, conn);
-            }
-        }
-
-        private bool TrySetConnectedIfActive(ActiveConnection conn, bool isConnected)
-        {
-            lock (_connectionLock)
-            {
-                if (!ReferenceEquals(_connection, conn))
-                {
-                    return false;
-                }
-
-                _isConnected = isConnected;
-                return true;
-            }
         }
 
         private void DisconnectInternal(bool gracefulClose)
         {
-            ActiveConnection old;
-            lock (_connectionLock)
-            {
-                Interlocked.Increment(ref _activeConnectionId);
-                old = _connection;
-                _connection = null;
-                _isConnected = false;
-            }
-
+            var old = _connections.DetachActive();
             if (old == null)
             {
                 return;
@@ -356,7 +319,7 @@ namespace Inspire.Consult.Inference
                 return;
             }
 
-            if (conn.SendQueue.IsClosing || !TrySetConnectedIfActive(conn, true))
+            if (conn.SendQueue.IsClosing || !_connections.TrySetConnected(conn, true))
             {
                 await TryCloseSocketGracefullyAsync(conn).ConfigureAwait(false);
                 CleanupConnection(conn);
@@ -384,30 +347,17 @@ namespace Inspire.Consult.Inference
 
             var sendTask = SendLoopAsync(conn, ct);
             var receiveTask = ReceiveLoopAsync(conn, ct);
-            await Task.WhenAny(sendTask, receiveTask).ConfigureAwait(false);
-
-            // Stop the sibling loop once either send (including graceful close) or receive finishes.
-            try
-            {
-                conn.Cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-
-            try
-            {
-                await Task.WhenAll(sendTask, receiveTask).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Individual loops handle and report errors when appropriate.
-            }
+            await GatewayCloseCoordinator.CoordinateShutdownAsync(
+                sendTask,
+                receiveTask,
+                timeoutCt => Task.Delay(CloseFlushTimeoutMs, timeoutCt),
+                conn.TryCancel,
+                () => conn.SendQueue.IsAborted).ConfigureAwait(false);
 
             CleanupConnection(conn);
         }
 
-        private async Task SendLoopAsync(ActiveConnection conn, CancellationToken ct)
+        private async Task<bool> SendLoopAsync(ActiveConnection conn, CancellationToken ct)
         {
             try
             {
@@ -428,10 +378,10 @@ namespace Inspire.Consult.Inference
                     {
                         if (!conn.SendQueue.IsAborted)
                         {
-                            await TryCloseSocketGracefullyAsync(conn).ConfigureAwait(false);
+                            return await TryCloseSocketGracefullyAsync(conn).ConfigureAwait(false);
                         }
 
-                        return;
+                        return false;
                     }
 
                     await conn.SendQueue.WaitForActivityAsync(ct).ConfigureAwait(false);
@@ -450,13 +400,15 @@ namespace Inspire.Consult.Inference
                     EnqueueEventIfActive(conn, () => OnDisconnected?.Invoke(ex.Message));
                 }
             }
+
+            return false;
         }
 
-        private static async Task TryCloseSocketGracefullyAsync(ActiveConnection conn)
+        private static async Task<bool> TryCloseSocketGracefullyAsync(ActiveConnection conn)
         {
             if (conn.Socket.State != WebSocketState.Open)
             {
-                return;
+                return false;
             }
 
             try
@@ -468,10 +420,13 @@ namespace Inspire.Consult.Inference
                         "closing",
                         closeCts.Token).ConfigureAwait(false);
                 }
+
+                return true;
             }
             catch
             {
                 // Best-effort close; CleanupConnection aborts and disposes.
+                return false;
             }
         }
 
@@ -482,7 +437,7 @@ namespace Inspire.Consult.Inference
             {
                 try
                 {
-                    while (!ct.IsCancellationRequested && conn.Socket.State == WebSocketState.Open)
+                    while (!ct.IsCancellationRequested && GatewayCloseCoordinator.CanReceiveInState(conn.Socket.State))
                     {
                         var frameResult = await ReadFullMessageAsync(conn.Socket, buffer, messageStream, ct)
                             .ConfigureAwait(false);
@@ -498,7 +453,7 @@ namespace Inspire.Consult.Inference
                             return;
                         }
 
-                        if (frameResult.MessageType != WebSocketMessageType.Text)
+                        if (frameResult.MessageType != WebSocketMessageType.Text || conn.SendQueue.IsClosing)
                         {
                             continue;
                         }
@@ -592,7 +547,7 @@ namespace Inspire.Consult.Inference
 
         private void EnqueueEventIfActive(ActiveConnection conn, Action action)
         {
-            if (!IsActiveConnection(conn))
+            if (!_connections.IsActive(conn))
             {
                 return;
             }
@@ -602,15 +557,7 @@ namespace Inspire.Consult.Inference
 
         private void CleanupConnection(ActiveConnection conn)
         {
-            lock (_connectionLock)
-            {
-                if (ReferenceEquals(_connection, conn))
-                {
-                    _connection = null;
-                    _isConnected = false;
-                }
-            }
-
+            _connections.TryClearIfActive(conn);
             conn.Dispose();
         }
     }
