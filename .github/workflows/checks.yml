@@ -1,0 +1,43 @@
+# main を壊す変更を、人のレビューを待たずに機械的に止める必須チェック。
+# ルールセット protect-main が、このジョブ名 "checks" の合格をマージ条件にしている。
+name: checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # 秘密情報スキャンで全履歴を見るため
+
+      - name: Unity の .meta の過不足
+        run: python3 .github/scripts/check_unity_meta.py
+
+      - name: 50MB を超えるファイル
+        run: python3 .github/scripts/check_file_size.py 50
+
+      - name: gitleaks の取得（チェックサム検証つき）
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          cd "$RUNNER_TEMP"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfLO "$base/$archive"
+          curl -sSfLO "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " $archive\$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "$archive" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: 秘密情報（API キー等）
+        run: gitleaks git --redact --no-banner .

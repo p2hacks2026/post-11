@@ -120,6 +120,7 @@ Google の基準では **100行程度が適正、1000行は過大**。実務上�
 
 - [ ] `main` の最新を取り込み、衝突を解消した
 - [ ] ビルド／型チェック／lint が通る
+- [ ] `/code-review`（Codex は `/review`）を実行し、指摘と対応を PR に書いた
 - [ ] 差分を通読し、デバッグ出力・コメントアウト・秘密情報が残っていない
 - [ ] 変更箇所のリファクタリングを済ませた（[CLAUDE.md](CLAUDE.md) §2）
 - [ ] 仕様・ドキュメントへの影響を同じ PR で更新した
@@ -129,7 +130,8 @@ Google の基準では **100行程度が適正、1000行は過大**。実務上�
 
 ## 4. レビュー
 
-**承認者は人。Claude は PR を出す前にセルフレビューし、指摘と対応を報告する。**
+**人の承認は必須にしない。** 品質は必須チェック（§5）と AI のセルフレビューで担保し、マージは人が行う。
+Claude は PR を出す前にセルフレビューし、指摘と対応を報告する。
 
 ### 合格基準（Google の Standard of Code Review）
 
@@ -167,28 +169,24 @@ Claude が指摘し、人が根拠を示して反論した／同じ指示を繰�
 
 ### マージ方法
 
-- **Squash and merge を既定**とし、`main` を「1変更1コミット」に保つ。
+- **Squash and merge のみ**（ルールセットとリポジトリ設定で強制）。`main` を「1変更1コミット」に保つ。
   コミットメッセージは PR タイトル（Conventional Commits 形式）＋説明の要点にする。
   GitHub が並べる `* fix typo` の羅列をそのまま残さない。
-- 各コミットを個別に revert / bisect したい場合のみ **Rebase and merge**。Merge commit は使わない。
-- **マージ後はブランチを削除する。**
+- マージ後のブランチは自動で削除される。
 
-### Branch Protection（`main` に設定）
+### ルールセット（`protect-main`）
 
-| 設定 | 値 |
-|---|---|
-| Require a pull request before merging | ✅ |
-| Require approvals | 1（**人の承認**。単独開発なら外してよいが、PR を出してセルフレビュー後にマージする運用は守る） |
-| Dismiss stale approvals when new commits are pushed | ✅ |
-| Require status checks to pass | ✅（lint / 型チェック / ビルド） |
-| Require branches to be up to date before merging | ✅ |
-| Require linear history | ✅ |
-| Include administrators | ✅ |
-| Allow force pushes / deletions | ❌ |
+`main` は GitHub のルールセットで保護する。正は GitHub 側の設定で、以下は要約。
+
+- PR 必須。人の承認数は 0
+- 必須チェック: `checks`（下記 CI）
+- force push・ブランチ削除の禁止。管理者も例外にしない
 
 ### CI
 
-- PR に対して **lint / 型チェック / ビルド**を自動実行する。テストはプロジェクトに存在する場合のみ。
+- `checks` ワークフロー（`.github/workflows/checks.yml`）が、PR と `main` への push で次を確認する:
+  Unity の `.meta` の過不足、50MB を超えるファイル、秘密情報（gitleaks）
+- Unity のコンパイル・テストは未導入。導入するときは `main` への push 後に実行し、PR を待たせない
 - **CI の失敗は根本原因を直す。** 警告の無効化・握りつぶしは不可。
 - 秘密情報は GitHub Secrets に置き、ログに出力しない。
 
@@ -220,7 +218,7 @@ Claude が指摘し、人が根拠を示して反論した／同じ指示を繰�
 1. `main` を作成し、`README.md` と `.gitignore` を置く
 2. [PULL_REQUEST_TEMPLATE.md](PULL_REQUEST_TEMPLATE.md) を `.github/pull_request_template.md` にコピー
 3. `.github/workflows/` に CI（lint / 型チェック / ビルド）を追加
-4. §5 の Branch Protection を設定
+4. §5 のルールセットを設定
 5. プロジェクト固有の規約だけを `CLAUDE.md` に書く（共通ルールは継承されるので**重複させない**）
 6. 依存の初期選定は [CLAUDE.md](CLAUDE.md) §5 に従う（安定版の最新。実際に調べてから決める）
 
