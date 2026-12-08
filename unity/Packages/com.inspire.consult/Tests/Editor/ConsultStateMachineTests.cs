@@ -219,6 +219,33 @@ namespace Inspire.Consult.Tests.Editor
         }
 
         [Test]
+        public void EndIntent_CallsBeginClosingImmediatelyBeforeDisplayedAndBye()
+        {
+            StartAndReachListening();
+
+            _inference.RaiseUtteranceFinal("u1", 0, 500, _clock.NowMs);
+            var tr = _inference.SentMessages.OfType<TranscribeMessage>().Single();
+
+            _clock.Advance(120);
+            _inference.RaiseTranscript(tr.job_id, 1, "もう大丈夫", ConsultIntents.End, _clock.NowMs);
+
+            // Immediately on end intent (before WaitForEndOfFrame completes), mic stops and BeginClosing runs.
+            Assert.That(_micStopCount, Is.EqualTo(1));
+            Assert.That(_inference.BeginClosingCount, Is.EqualTo(1));
+            Assert.That(_inference.SentMessages.OfType<DisplayedMessage>().Count(), Is.EqualTo(0));
+            Assert.That(_inference.SentMessages.OfType<ByeMessage>().Count(), Is.EqualTo(0));
+            Assert.That(_inference.DisconnectCount, Is.EqualTo(0));
+            Assert.That(_inference.ClosingOperations, Is.EqualTo(new[] { "BeginClosing" }));
+
+            _clock.Advance(16);
+            _displayTracker.CompleteNext();
+
+            Assert.That(
+                _inference.ClosingOperations,
+                Is.EqualTo(new[] { "BeginClosing", "Displayed", "Bye", "Disconnect" }));
+        }
+
+        [Test]
         public void EmptyIntent_ShowsRetryTextAndReturnsToListening()
         {
             StartAndReachListening();

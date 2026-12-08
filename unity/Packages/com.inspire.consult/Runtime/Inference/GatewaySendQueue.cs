@@ -40,6 +40,7 @@ namespace Inspire.Consult.Inference
         private readonly SemaphoreSlim _signal = new SemaphoreSlim(0);
 
         private bool _isClosing;
+        private bool _completeWhenDrained;
         private bool _isAborted;
         private bool _disposed;
 
@@ -71,7 +72,7 @@ namespace Inspire.Consult.Inference
             {
                 lock (_gate)
                 {
-                    return _isAborted || (_isClosing && _controlQueue.Count == 0);
+                    return _isAborted || (_isClosing && _completeWhenDrained && _controlQueue.Count == 0);
                 }
             }
         }
@@ -132,16 +133,32 @@ namespace Inspire.Consult.Inference
             }
         }
 
-        public void BeginGracefulClose()
+        public void BeginGracefulClose(bool completeWhenDrained = true)
         {
             lock (_gate)
             {
-                if (_disposed || _isClosing)
+                if (_disposed)
                 {
                     return;
                 }
 
-                TransitionToGracefulCloseUnsafe();
+                var becameClosing = !_isClosing;
+                var becameComplete = completeWhenDrained && !_completeWhenDrained;
+                if (!becameClosing && !becameComplete)
+                {
+                    return;
+                }
+
+                if (becameClosing)
+                {
+                    TransitionToGracefulCloseUnsafe();
+                }
+
+                if (becameComplete)
+                {
+                    _completeWhenDrained = true;
+                }
+
                 ReleaseSignalUnsafe();
             }
         }
@@ -150,7 +167,7 @@ namespace Inspire.Consult.Inference
         {
             if (utf8JsonPayload == null || utf8JsonPayload.Length == 0)
             {
-                BeginGracefulClose();
+                BeginGracefulClose(completeWhenDrained: true);
                 return false;
             }
 
@@ -162,6 +179,7 @@ namespace Inspire.Consult.Inference
                 }
 
                 TransitionToGracefulCloseUnsafe();
+                _completeWhenDrained = true;
                 _controlQueue.Enqueue(new GatewayOutgoingFrame(
                     WebSocketMessageType.Text,
                     GatewayFrameKind.ClosingControl,
@@ -208,6 +226,7 @@ namespace Inspire.Consult.Inference
 
                 _isAborted = true;
                 _isClosing = true;
+                _completeWhenDrained = true;
                 _audioQueue.Clear();
                 _controlQueue.Clear();
                 ReleaseSignalUnsafe();
@@ -245,7 +264,11 @@ namespace Inspire.Consult.Inference
         {
             lock (_gate)
             {
-                if (_disposed || _isAborted || _controlQueue.Count > 0 || (!_isClosing && _audioQueue.Count > 0) || _isClosing)
+                if (_disposed ||
+                    _isAborted ||
+                    _controlQueue.Count > 0 ||
+                    (!_isClosing && _audioQueue.Count > 0) ||
+                    (_isClosing && _completeWhenDrained))
                 {
                     return Task.CompletedTask;
                 }
@@ -266,6 +289,7 @@ namespace Inspire.Consult.Inference
                 _disposed = true;
                 _isAborted = true;
                 _isClosing = true;
+                _completeWhenDrained = true;
                 _audioQueue.Clear();
                 _controlQueue.Clear();
             }
@@ -282,7 +306,10 @@ namespace Inspire.Consult.Inference
 
             try
             {
-                _signal.Release();
+                if (_signal.CurrentCount == 0)
+                {
+                    _signal.Release();
+                }
             }
             catch (ObjectDisposedException)
             {
