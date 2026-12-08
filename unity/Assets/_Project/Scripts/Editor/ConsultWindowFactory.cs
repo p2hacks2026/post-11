@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Linq;
 using Inspire.Consult;
@@ -54,6 +55,14 @@ namespace KomariAR.EditorTools
             VoiceInput voice)
         {
             var font = ConsultFontUtility.EnsureNotoSansJpFontAsset();
+            if (font == null)
+            {
+                if (shellRoot != null)
+                    UnityEngine.Object.DestroyImmediate(shellRoot);
+                throw new InvalidOperationException(
+                    $"Noto Sans JP TMP_FontAsset could not be prepared: {KomariPaths.ConsultFontSourcePath}");
+            }
+
             ConfigureTitleBar(shellRoot.transform, window, font);
 
             var canvas = shellRoot.GetComponentInChildren<Canvas>(true);

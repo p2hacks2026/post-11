@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using Inspire.Consult.Core;
 using Inspire.Consult.Inference;
 using Inspire.Consult.UI;
@@ -16,7 +17,7 @@ namespace KomariAR.EditorTools
     /// <summary>
     /// 相談の窓の各状態（待機・「どうしたの？」・返信・「マイクを使えません」・同意）を
     /// オフスクリーン描画して local_only/screens/ に PNG 保存する Editor ツール。
-    /// 併せて、ProjectSettings を書き換えないシーン再生成および KomariBuild のバッチ入口を提供する。
+    /// 併せて、プレハブとシーンの再生成（EditorBuildSettings.scenes を更新）および KomariBuild のバッチ入口を提供する。
     /// </summary>
     public static class ConsultWindowCapture
     {
@@ -59,7 +60,7 @@ namespace KomariAR.EditorTools
         }
 
         /// <summary>
-        /// バッチ実行用（ProjectSettings を触らずプレハブとシーンのみ生成）:
+        /// バッチ実行用（プレハブとシーンを再生成する。ビルド対象シーン登録のため EditorBuildSettings は書き換える）:
         /// Unity -batchmode -projectPath unity -executeMethod KomariAR.EditorTools.ConsultWindowCapture.BatchBuildSceneOnly -quit
         /// </summary>
         public static void BatchBuildSceneOnly()
@@ -113,8 +114,10 @@ namespace KomariAR.EditorTools
             if (font == null)
                 throw new InvalidOperationException("Noto Sans JP TMP_FontAsset could not be prepared.");
 
-            var outDir = ResolveOutputDirectory();
-            Directory.CreateDirectory(outDir);
+            var localOnlyDir = ResolveLocalOnlyDirectory();
+            var screensDir = Path.Combine(localOnlyDir, "screens");
+            Directory.CreateDirectory(screensDir);
+            EnsureLocalOnlyGitIgnore(localOnlyDir);
 
             var previewScene = EditorSceneManager.NewPreviewScene();
             RenderTexture renderTexture = null;
@@ -141,8 +144,8 @@ namespace KomariAR.EditorTools
                     RenderTextureReadWrite.sRGB);
                 captureCamera.targetTexture = renderTexture;
 
-                CaptureStatesWithStateMachine(captureCamera, renderTexture, instance, buttonView, panelView, bridge, outDir);
-                Debug.Log($"[KomariAR] Consult screens captured to: {outDir}");
+                CaptureStatesWithStateMachine(captureCamera, renderTexture, instance, buttonView, panelView, bridge, screensDir);
+                Debug.Log($"[KomariAR] Consult screens captured to: {screensDir}");
             }
             finally
             {
@@ -292,12 +295,21 @@ namespace KomariAR.EditorTools
             }
         }
 
-        static string ResolveOutputDirectory()
+        static void EnsureLocalOnlyGitIgnore(string localOnlyDir)
         {
-            // Application.dataPath = <repo>/unity/Assets → <repo>/local_only/screens
+            var gitIgnorePath = Path.Combine(localOnlyDir, ".gitignore");
+            if (File.Exists(gitIgnorePath))
+                return;
+
+            File.WriteAllText(gitIgnorePath, "*\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+
+        static string ResolveLocalOnlyDirectory()
+        {
+            // Application.dataPath = <repo>/unity/Assets → <repo>/local_only
             var unityDir = Directory.GetParent(Application.dataPath)?.FullName ?? ".";
             var repoRoot = Directory.GetParent(unityDir)?.FullName ?? unityDir;
-            return Path.Combine(repoRoot, "local_only", "screens");
+            return Path.Combine(repoRoot, "local_only");
         }
     }
 }
