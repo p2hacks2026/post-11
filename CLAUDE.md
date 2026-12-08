@@ -74,7 +74,7 @@
 詳細は **[GITHUB_RULES.md](GITHUB_RULES.md)**。ブランチを切る前・コミット前・PR 作成前に参照する。要点:
 
 - **`main` で作業しない。変更を求められたら、ファイルを編集する前に**トピックブランチを切る。
-  ブランチ名 `<type>/<issue番号>-<内容>`（例 `feat/123-oauth-login`）。Issue がなければ番号を省略してよい
+  ブランチ名 `<type>/<issue番号>-<英語kebab-case>`（例 `feat/123-oauth-login`）。Issue がなければ番号を省略してよい
 - **コミット**: `<type>: <日本語の一言>`（scope なし、20字程度）。本文に**「なぜ」**を書く
 - 1コミット1論理変更。PR の差分が400行を超えたら分割を検討し、600行超は原則分割する
 - コミット・プッシュ・PR 作成は確認なしで行ってよい（[AI_OPERATIONS_POLICY.md](AI_OPERATIONS_POLICY.md) §2）
