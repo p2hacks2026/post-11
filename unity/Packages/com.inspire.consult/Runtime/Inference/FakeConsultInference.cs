@@ -44,10 +44,12 @@ namespace Inspire.Consult.Inference
         private int _connectionId;
         private int _scriptIndex;
         private bool _isConnected;
+        private bool _isClosing;
         private double _sessionStartMs;
         private bool _speechScheduledForCurrentTurn;
 
         public bool IsConnected => _isConnected;
+        public bool IsClosing => _isClosing;
         public IReadOnlyList<ConsultMessage> SentMessages => _sentMessages;
         public long SentAudioBytes { get; private set; }
         public int SentAudioChunks { get; private set; }
@@ -141,6 +143,7 @@ namespace Inspire.Consult.Inference
             _scheduled.Clear();
             _cancelledJobs.Clear();
             _scriptIndex = 0;
+            _isClosing = false;
             _speechScheduledForCurrentTurn = false;
             _sentMessages.Add(hello);
 
@@ -187,7 +190,7 @@ namespace Inspire.Consult.Inference
 
         public void SendAudio(byte[] pcm16LeMono16k)
         {
-            if (pcm16LeMono16k == null || pcm16LeMono16k.Length == 0)
+            if (_isClosing || pcm16LeMono16k == null || pcm16LeMono16k.Length == 0)
             {
                 return;
             }
@@ -368,8 +371,14 @@ namespace Inspire.Consult.Inference
             });
         }
 
+        public void BeginClosing()
+        {
+            _isClosing = true;
+        }
+
         public void SendBye(ByeMessage message)
         {
+            _isClosing = true;
             if (message != null)
             {
                 _sentMessages.Add(message);
@@ -380,6 +389,7 @@ namespace Inspire.Consult.Inference
         {
             _connectionId++;
             _isConnected = false;
+            _isClosing = false;
             _scheduled.Clear();
             _speechScheduledForCurrentTurn = false;
         }
