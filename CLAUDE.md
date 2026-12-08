@@ -1,9 +1,5 @@
 # CLAUDE.md
 
-## プロジェクト概要
-
-!nspire: ユーザーが考え込む動作を検出し、思考を前進させるヒントを提示する MR アプリ（PICO 4 Ultra / Unity）。
-
 ## 企画・仕様の参照
 
 コンセプト、仕様、MVP の範囲、実装の優先順位で迷ったら、まず [doc/inspire-plan.md](doc/inspire-plan.md) を読むこと。
