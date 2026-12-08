@@ -112,10 +112,16 @@ namespace KomariAR
             if (state == VoiceInput.State.Idle)
                 m_Requested = false;
 
-            m_MicButton.interactable = m_Voice.isReady;
+            m_MicButton.interactable = m_Voice.isReady && !m_Voice.isBlocked;
             if (!m_Voice.isReady)
             {
                 m_MicLabel.text = "Loading";
+                m_MicBackground.color = Color.white;
+            }
+            else if (m_Voice.isBlocked)
+            {
+                // ブラウザの既定フォントは英数字のみのため ASCII で表示する。
+                m_MicLabel.text = "In use";
                 m_MicBackground.color = Color.white;
             }
             else if (m_Requested && state == VoiceInput.State.Listening)
