@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 
 from .audio import Audio
-from .language import FALLBACK, classify, make_prompt, validate_reply
+from .language import FALLBACK, FIXED_MESSAGE_COUNT, classify, make_prompt, validate_reply
 from .metrics import displayed_metric
 from .models import Inference
 from .protocol import CLIENT_MESSAGE, Bye, Cancel, Displayed, Generate, Hello, Ping, Transcribe
@@ -191,7 +191,7 @@ class Consultation:
         try:
             completion, start_ms, end_ms = await self.inference.generate(prompt, self.clock)
             finish_reason = completion.finish_reason
-            text, fallback = validate_reply(completion.text)
+            text, fallback = validate_reply(completion.text, request.context.utterance, finish_reason)
         except asyncio.CancelledError:
             self._benchmark_generation(request.job_id, "cancelled", None)
             raise
@@ -206,7 +206,7 @@ class Consultation:
             "text": text, "fallback": fallback,
             "timings": {
                 "llm_start": start_ms, "llm_end": end_ms,
-                "prompt_chars": sum(len(message["content"]) for message in prompt),
+                "prompt_chars": sum(len(message["content"]) for message in prompt[FIXED_MESSAGE_COUNT:]),
                 "reply_chars": len(text),
             },
         }

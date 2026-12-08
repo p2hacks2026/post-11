@@ -5,7 +5,7 @@ from pydantic import ValidationError
 import pytest
 
 from inspire_gateway.language import (
-    FALLBACK, MAX_PROMPT_CHARS, SYSTEM, classify, make_prompt, validate_reply,
+    FALLBACK, MAX_PROMPT_CHARS, SHOTS, SYSTEM, classify, make_prompt, validate_reply,
 )
 from inspire_gateway.protocol import CLIENT_MESSAGE, Context
 
@@ -50,8 +50,9 @@ def test_client_message_validation(message, invalid):
     ("大丈夫です", "end"), ("ありがとう、もういいよ", "end"),
     ("特に困ってないです。", "end"), ("大丈夫だけど、まだ迷ってる", "continue"),
     ("解決したと思ったけど違った", "continue"), ("うーん、どうかな。", "continue"),
-    ("", "empty"), ("えー", "empty"), ("うーん", "empty"), ("あの", "empty"),
-    ("えー、あの。", "empty"),
+    ("", "empty"), ("えー", "continue"), ("うーん", "continue"), ("あの", "continue"),
+    ("えー、あの。", "continue"), (" ！？…＋", "empty"), ("おお！", "continue"),
+    ("\u200b\ufeff\x00", "empty"),
     ("えっと、解決した。ありがとう", "end"),
     ("うん、一旦自分で考えたい", "end"),
     ("解決しました、ありがとうございます", "end"),
@@ -68,88 +69,83 @@ def test_intent(utterance, intent):
 @pytest.mark.parametrize(("output", "expected"), [
     ("  最初の一文。 \n次の文。", ("最初の一文。", False)),
     ("最初の文。\r\n次の文。", ("最初の文。", False)),
-    ("あ" * 200, ("あ" * 200, False)),
-    ("あ" * 201, (FALLBACK, True)),
+    ("あ" * 80, ("あ" * 80, False)),
+    ("あ" * 81, (FALLBACK, True)),
+    ("了解！" + "あ" * 80 + "。", ("了解！", False)),
     ("\n有効な長さ", (FALLBACK, True)),
     ("あ", (FALLBACK, True)),
     (" ", (FALLBACK, True)),
     ("まだ途中", ("まだ途中", False)),
-    ("？次の文。", (FALLBACK, True)),
+    ("迷って います？", (FALLBACK, True)),
+    ("迷っています。\u200b😊\ue000", (FALLBACK, True)),
+    ("😊😊！？", (FALLBACK, True)),
+    ("\u200b\ufeff！", (FALLBACK, True)),
+    ("ＡＩ： Ａ案がいいよ。", ("Ａ案がいいよ。", False)),
+    ("AI ： Ａ案がいいよ。", ("Ａ案がいいよ。", False)),
+    ("相手 : いいと思うよ。", ("いいと思うよ。", False)),
 ])
 def test_reply_validation(output, expected):
-    assert validate_reply(output) == expected
+    assert validate_reply(output, "迷っています。", "stop") == expected
 
 
-@pytest.mark.parametrize("mark", list("。？！?!"))
-def test_reply_ends_at_first_sentence(mark):
-    output = f"まず確かめる{mark}次に整理する。"
-    assert validate_reply(output) == (f"まず確かめる{mark}", False)
+@pytest.mark.parametrize("line_break", ["\u2028", "\x85", "\v", "\f"])
+def test_reply_stops_at_unicode_line_break(line_break):
+    output = f"最初の行。{line_break}次の行。"
+    assert validate_reply(output, "迷っています。", "stop") == ("最初の行。", False)
 
 
-def test_system_prompt_is_concise():
-    assert len(SYSTEM) <= 90
-
-
-@pytest.mark.parametrize(("work_context", "utterance", "min_chars"), [
-    ("", "", len(SYSTEM)),
-    ("文脈" * 100, "発話" * 500, 150),
+@pytest.mark.parametrize(("output", "expected"), [
+    ("それは大変だったね。でも、ここまで来たら", ("それは大変だったね。", False)),
+    ("大変だったね。休もう！それから", ("大変だったね。休もう！", False)),
+    ("ここまで来たら", (FALLBACK, True)),
 ])
-def test_prompt_length_with_sparse_or_oversized_inputs(work_context, utterance, min_chars):
-    prompt = make_prompt(Context(work_context=work_context, utterance=utterance, history=[]))
-    total = sum(len(message["content"]) for message in prompt)
-    assert min_chars <= total <= MAX_PROMPT_CHARS
+def test_reply_at_token_limit_discards_incomplete_sentences(output, expected):
+    assert validate_reply(output, "迷っています。", "length") == expected
 
 
-def test_prompt_includes_recent_history_within_budget():
-    context = Context(work_context="研究資料", utterance="迷っています。", history=[
-        {"role": "assistant", "text": "古い" * 200},
+@pytest.mark.parametrize("label", ["相手", "あなた", "AI", "アシスタント", "本人", "ユーザー", "相談相手"])
+def test_reply_strips_speaker_label_and_keeps_at_most_two_sentences(label):
+    output = f"{label}: まず確かめよう！次に整理する。続きは明日。"
+    assert validate_reply(output, "どうしよう", "stop") == ("まず確かめよう！次に整理する。", False)
+
+
+def test_prompt_uses_role_messages_with_work_context_only_in_the_last_message():
+    context = Context(work_context="研究\r\n資料\n", utterance="迷っています。", history=[
         {"role": "user", "text": "直前の発話"},
         {"role": "assistant", "text": "直前の返事"},
     ])
-    system, user = make_prompt(context)
-    assert 150 <= len(system["content"]) + len(user["content"]) <= MAX_PROMPT_CHARS
-    assert user["content"].index("直前の発話") < user["content"].index("直前の返事")
-    assert user["content"].endswith("本人：迷っています。")
+    system, *messages = make_prompt(context)
+    assert system == {"role": "system", "content": SYSTEM}
+    expected_shots = [
+        {"role": role, "content": content}
+        for user, assistant in SHOTS
+        for role, content in (("user", user), ("assistant", assistant))
+    ]
+    assert messages[:-3] == expected_shots
+    assert messages[-3:] == [
+        {"role": "user", "content": "直前の発話"},
+        {"role": "assistant", "content": "直前の返事"},
+        {"role": "user", "content": "（いまの作業：研究 資料 ）\n迷っています。"},
+    ]
 
 
-def test_second_turn_prompt_includes_all_four_sections_within_budget():
-    work_context = "作" * 40
-    prev_user = "前" * 60
-    prev_reply = "返" * 30
-    utterance = "今" * 100
-    context = Context(
-        work_context=work_context,
-        utterance=utterance,
-        history=[
-            {"role": "user", "text": prev_user},
-            {"role": "assistant", "text": prev_reply},
-        ],
-    )
-    system, user = make_prompt(context)
-    total = len(system["content"]) + len(user["content"])
-    assert total <= MAX_PROMPT_CHARS
-    lines = user["content"].splitlines()
-    assert len(lines) == 4
-    assert lines[0].startswith("作業：作")
-    assert lines[1].startswith("本人：前")
-    assert lines[2] == f"あなた：{prev_reply}"
-    assert lines[3] == f"本人：{utterance}"
+def test_prompt_retains_newest_history_and_tail_of_oldest_remaining_entry():
+    context = Context(work_context="作" * 200, utterance="前" * 50 + "今" * 100, history=[
+        {"role": "user", "text": "最古"},
+        {"role": "assistant", "text": "先" * 150 + "後" * 200},
+        {"role": "user", "text": "直前" * 25},
+    ])
+    last_user = "（いまの作業：" + "作" * 200 + "）\n" + "今" * 100
+    messages = make_prompt(context)[1 + len(SHOTS) * 2:]
+    oldest_budget = MAX_PROMPT_CHARS - len(last_user) - len("直前" * 25)
+    assert messages == [
+        {"role": "assistant", "content": ("先" * 150 + "後" * 200)[-oldest_budget:]},
+        {"role": "user", "content": "直前" * 25},
+        {"role": "user", "content": last_user},
+    ]
+    assert sum(len(message["content"]) for message in messages) == MAX_PROMPT_CHARS
 
 
-def test_second_turn_prompt_keeps_work_and_reply_when_reply_is_long():
-    context = Context(
-        work_context="作" * 40,
-        utterance="今" * 100,
-        history=[
-            {"role": "user", "text": "前" * 60},
-            {"role": "assistant", "text": "返" * 80},
-        ],
-    )
-    system, user = make_prompt(context)
-    assert len(system["content"]) + len(user["content"]) <= MAX_PROMPT_CHARS
-    lines = user["content"].splitlines()
-    assert len(lines) == 4
-    assert lines[0].startswith("作業：作")
-    assert lines[1].startswith("本人：前")
-    assert lines[2].startswith("あなた：返")
-    assert lines[3] == "本人：" + "今" * 100
+def test_prompt_without_work_context_uses_only_utterance_in_last_message():
+    prompt = make_prompt(Context(work_context="", utterance="質問です", history=[]))
+    assert prompt[-1] == {"role": "user", "content": "質問です"}

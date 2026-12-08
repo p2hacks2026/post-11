@@ -164,5 +164,6 @@ def test_displayed_logs_metadata_only_once(gateway):
         "received_to_displayed_ms", "displayed_est", "total_ms", "prompt_chars", "reply_chars",
     }
     assert row["reply_chars"] == len(FALLBACK)
+    assert row["prompt_chars"] == len(CONTEXT["utterance"])
     assert row["rtt_ms"] == 12
     assert row["displayed_est"] == reply["timings"]["sent"] + 26

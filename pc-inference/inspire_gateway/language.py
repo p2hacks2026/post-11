@@ -1,18 +1,32 @@
 """Intent rules and the bounded prompt/reply contract."""
+from collections.abc import Iterator
 import re
 import unicodedata
 
 from .protocol import Context
 
-FALLBACK = "いま、どのあたりで手が止まってる？"
+FALLBACK = "うん、もう少し聞かせて？"
 SYSTEM = (
-    "相談相手として、次に考える手がかりの短い問いか具体的な提案を日本語の1文（30字程）で返してください。"
-    "言い換えや説明で終わらず答えは決めつけず、情報が薄ければ1つ聞き返します。"
+    "あなたは、作業中の人のそばにいる気さくな話し相手です。友だちのようなやわらかい日本語で、短く1〜2文で返します。"
+    "聞かれたことには、自分の考えで素直に答えます。知らないことや確かめられないことは、分からないと言います。"
+    "相手が迷ったり困ったりしているときは、相手が自分で考えを進められるように、ひとつだけ聞き返します。"
+    "答えを押しつけません。相手の話に出てきたことを手がかりにして、話を勝手に広げません。"
+    "何の話か分からないときは、そのことを聞きます。説教や注意はしません。"
+    "相手のふりをしたり、相手の言葉をそのままくり返したりしません。"
 )
-MAX_PROMPT_CHARS = 250
+SHOTS = (
+    ("犬と猫だったらどっちが好き？", "猫かな。気まぐれなところがかわいいから。"),
+    ("わっ、びっくりした", "どうしたの？何かあった？"),
+    ("おお、動いた！", "やったね！どこを直したら動いたの？"),
+    ("企画書の書き出しで手が止まってる", "読む人に一番伝えたいことって、ひと言で言うと何？"),
+    ("候補が2つあって決められない", "どんな候補なの？聞かせて。"),
+    ("今日はもう疲れたなあ", "ずっと集中してたもんね。少し休憩しない？"),
+)
+FIXED_MESSAGE_COUNT = 1 + 2 * len(SHOTS)
+MAX_PROMPT_CHARS = 600
 MAX_UTTERANCE_CHARS = 100
-MIN_PREV_USER_CHARS = 8
-MIN_WORK_CHARS = 8
+MAX_WORK_CONTEXT_CHARS = 200
+MAX_REPLY_CHARS = 80
 THANKS = r"(?:ありがとうございます|ありがとう)"
 END_PHRASES = {
     "解決した", "解決しました", "もう大丈夫", "もう大丈夫です",
@@ -23,14 +37,23 @@ END_PHRASES = {
 FILLER = r"(?:え[ーえ]+|えっと|う[ーう]*ん|あの[ー]*|その[ー]*)"
 CONTINUATIONS = ("けど", "が", "で", "て", "から", "し", "とか", "えっと", "あの", "、", ",")
 END_DECORATION = re.compile(rf"^(?:{FILLER}|{THANKS})+|(?:{THANKS})+$")
-SENTENCE_END = re.compile(r"[。？！?!]")
+SPEAKER_LABELS = {"相手", "あなた", "AI", "アシスタント", "本人", "ユーザー", "相談相手"}
+SENTENCE_END = re.compile(r"[。？！?!]+")
+LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _text_characters(text: str) -> Iterator[str]:
+    return (
+        char for char in text
+        if not char.isspace() and unicodedata.category(char)[0] not in "PSC"
+    )
 
 
 def classify(transcript: str) -> str:
+    if not any(_text_characters(transcript)):
+        return "empty"
     normalized = unicodedata.normalize("NFKC", transcript)
     compact = re.sub(r"[\s、,。.!！…]+", "", normalized)
-    if not compact or re.fullmatch(f"(?:{FILLER})+", compact):
-        return "empty"
     candidate = END_DECORATION.sub("", compact) or compact
     return "end" if candidate in END_PHRASES else "continue"
 
@@ -39,76 +62,57 @@ def trails_off(transcript: str) -> bool:
     return transcript.rstrip(" \t\r\n。.!！…").endswith(CONTINUATIONS)
 
 
-def _speaker(role: str) -> str:
-    return "本人：" if role == "user" else "あなた："
-
-
-def _fit_tail(prefix: str, text: str, budget: int) -> str | None:
-    max_chars = budget - len(prefix) - 1
-    if max_chars <= 0:
-        return None
-    return prefix + text[-max_chars:]
-
-
-def _fit_head(prefix: str, text: str, budget: int) -> str | None:
-    max_chars = budget - len(prefix) - 1
-    if max_chars <= 0:
-        return None
-    return prefix + text[:max_chars]
-
-
-def _reserve(prefix: str, text: str, min_chars: int) -> int:
-    return len(prefix) + min(len(text), min_chars) + 1
+def fixed_messages() -> list[dict[str, str]]:
+    messages = [{"role": "system", "content": SYSTEM}]
+    for user, assistant in SHOTS:
+        messages.extend([
+            {"role": "user", "content": user},
+            {"role": "assistant", "content": assistant},
+        ])
+    return messages
 
 
 def make_prompt(context: Context) -> list[dict[str, str]]:
-    utterance = "本人：" + context.utterance[-MAX_UTTERANCE_CHARS:]
-    remaining = MAX_PROMPT_CHARS - len(SYSTEM) - len(utterance)
-
-    entries = [entry for entry in reversed(context.history) if entry.text]
-    work_reserve = _reserve("作業：", context.work_context, MIN_WORK_CHARS) if context.work_context else 0
-
-    recent = []
-    if entries:
-        e0 = entries[0]
-        e1_reserve = 0
-        if len(entries) > 1:
-            e1 = entries[1]
-            e1_reserve = _reserve(_speaker(e1.role), e1.text, MIN_PREV_USER_CHARS)
-        line = _fit_tail(_speaker(e0.role), e0.text, remaining - work_reserve - e1_reserve)
-        if line is not None:
-            recent.append(line)
-            remaining -= len(line) + 1
-    if len(entries) > 1:
-        e1 = entries[1]
-        line = _fit_tail(_speaker(e1.role), e1.text, remaining - work_reserve)
-        if line is not None:
-            recent.append(line)
-            remaining -= len(line) + 1
-
-    lines = []
+    utterance = context.utterance[-MAX_UTTERANCE_CHARS:]
     if context.work_context:
-        work = _fit_head("作業：", context.work_context, remaining)
-        if work is not None:
-            lines.append(work)
-            remaining -= len(work) + 1
-
-    for entry in entries[2:]:
-        line = _fit_tail(_speaker(entry.role), entry.text, remaining)
-        if line is None:
+        work = LINE_BREAK.sub(" ", context.work_context)[:MAX_WORK_CONTEXT_CHARS]
+        utterance = f"（いまの作業：{work}）\n{utterance}"
+    remaining = MAX_PROMPT_CHARS - len(utterance)
+    history_messages = []
+    for entry in reversed(context.history):
+        if remaining <= 0:
             break
-        recent.append(line)
-        remaining -= len(line) + 1
+        if entry.text:
+            content = entry.text[-remaining:]
+            history_messages.append({"role": entry.role, "content": content})
+            remaining -= len(content)
+    return [*fixed_messages(), *reversed(history_messages), {"role": "user", "content": utterance}]
 
-    user_text = "\n".join([*lines, *reversed(recent), utterance])
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user_text}]
+
+def _strip_speaker_labels(line: str) -> str:
+    reply_start = 0
+    for index, char in enumerate(line):
+        if unicodedata.normalize("NFKC", char) != ":":
+            continue
+        label = unicodedata.normalize("NFKC", line[reply_start:index]).strip()
+        if label not in SPEAKER_LABELS:
+            break
+        reply_start = index + 1
+    return line[reply_start:].lstrip()
 
 
-def validate_reply(output: str) -> tuple[str, bool]:
-    first_line = re.split(r"[\r\n]", output, maxsplit=1)[0].strip()
-    sentence_end = SENTENCE_END.search(first_line)
-    if sentence_end:
-        first_line = first_line[:sentence_end.end()]
-    if 2 <= len(first_line) <= 200:
-        return first_line, False
-    return FALLBACK, True
+def validate_reply(output: str, utterance: str, finish_reason: str) -> tuple[str, bool]:
+    first_line = LINE_BREAK.split(output, maxsplit=1)[0].strip()
+    reply = _strip_speaker_labels(first_line)
+    sentence_ends = [match.end() for match in SENTENCE_END.finditer(reply)]
+    if len(sentence_ends) >= 2:
+        reply = reply[:sentence_ends[1]]
+    if len(reply) > MAX_REPLY_CHARS or finish_reason == "length":
+        last_end = max((end for end in sentence_ends if end <= MAX_REPLY_CHARS), default=0)
+        reply = reply[:last_end]
+    if not 2 <= len(reply) <= MAX_REPLY_CHARS:
+        return FALLBACK, True
+    reply_text = "".join(_text_characters(reply))
+    if not reply_text or reply_text == "".join(_text_characters(utterance)):
+        return FALLBACK, True
+    return reply, False
