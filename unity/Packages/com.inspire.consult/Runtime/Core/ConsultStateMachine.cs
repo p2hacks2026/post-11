@@ -395,6 +395,7 @@ namespace Inspire.Consult.Core
             var rtt = _lastRttMs;
 
             OnStopAudioCaptureRequested?.Invoke();
+            _inference.BeginClosing();
             ClearTransientState();
             _history.Clear();
             SessionId = string.Empty;
