@@ -128,11 +128,12 @@ class Completion:
     finish_reason: str
     prompt_ms: float | None = None
     cached_tokens: int | None = None
+    prompt_tokens: int | None = None
 
 
 def _parse_stream_chunk(
     payload_text: str,
-) -> tuple[str | None, str | None, float | None, int | None]:
+) -> tuple[str | None, str | None, float | None, int | None, int | None]:
     payload = json.loads(payload_text)
     if "error" in payload:
         raise ValueError("llama-server returned a stream error.")
@@ -151,6 +152,7 @@ def _parse_stream_chunk(
 
     prompt_ms = None
     cached_tokens = None
+    prompt_tokens = None
     timings = payload.get("timings")
     if isinstance(timings, dict):
         raw_prompt_ms = timings.get("prompt_ms")
@@ -159,16 +161,19 @@ def _parse_stream_chunk(
         raw_cached_tokens = timings.get("cache_n")
         if isinstance(raw_cached_tokens, int) and not isinstance(raw_cached_tokens, bool):
             cached_tokens = raw_cached_tokens
+        raw_prompt_tokens = timings.get("prompt_n")
+        if isinstance(raw_prompt_tokens, int) and not isinstance(raw_prompt_tokens, bool):
+            prompt_tokens = raw_prompt_tokens
 
-    return content, finish_reason, prompt_ms, cached_tokens
+    return content, finish_reason, prompt_ms, cached_tokens, prompt_tokens
 
 
 class Llama:
-    def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None, *, base_url: str = LLAMA_URL):
         self.benchmark = is_llm_benchmark()
         self.fixed_prompt: str | None = None
         self.http = httpx.AsyncClient(
-            base_url=LLAMA_URL, timeout=15, trust_env=False, transport=transport,
+            base_url=base_url, timeout=15, trust_env=False, transport=transport,
         )
 
     async def prime(self) -> None:
@@ -194,6 +199,7 @@ class Llama:
         finish_reason: str | None = None
         prompt_ms: float | None = None
         cached_tokens: int | None = None
+        prompt_tokens: int | None = None
         has_done_marker = False
         async with self.http.stream(
             "POST",
@@ -213,7 +219,9 @@ class Llama:
                 if payload_text == "[DONE]":
                     has_done_marker = True
                     continue
-                content, chunk_reason, chunk_prompt_ms, chunk_cached = _parse_stream_chunk(payload_text)
+                content, chunk_reason, chunk_prompt_ms, chunk_cached, chunk_prompt_tokens = (
+                    _parse_stream_chunk(payload_text)
+                )
                 if content:
                     parts.append(content)
                 if chunk_reason is not None:
@@ -222,9 +230,11 @@ class Llama:
                     prompt_ms = chunk_prompt_ms
                 if chunk_cached is not None:
                     cached_tokens = chunk_cached
+                if chunk_prompt_tokens is not None:
+                    prompt_tokens = chunk_prompt_tokens
         if not has_done_marker or finish_reason not in ("stop", "length"):
             raise ValueError("Unexpected llama-server finish reason.")
-        return Completion("".join(parts), finish_reason, prompt_ms, cached_tokens)
+        return Completion("".join(parts), finish_reason, prompt_ms, cached_tokens, prompt_tokens)
 
 
 class Inference:

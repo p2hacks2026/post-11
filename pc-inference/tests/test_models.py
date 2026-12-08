@@ -64,7 +64,7 @@ def test_llama_stream_assembles_text_finish_reason_and_timings():
                 {"choices": [{"index": 0, "delta": {"content": "どこで止まってる？"}, "finish_reason": None}]},
                 {
                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                    "timings": {"prompt_ms": 123.5, "cache_n": 357},
+                    "timings": {"prompt_ms": 123.5, "cache_n": 357, "prompt_n": 11},
                 },
                 "data: [DONE]",
             )
@@ -83,6 +83,7 @@ def test_llama_stream_assembles_text_finish_reason_and_timings():
                 finish_reason="stop",
                 prompt_ms=123.5,
                 cached_tokens=357,
+                prompt_tokens=11,
             )
         finally:
             await llama.http.aclose()

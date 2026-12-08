@@ -1,0 +1,201 @@
+[
+ {
+  "id": "q-food",
+  "kind": "direct",
+  "turns": [
+   "ラーメンは醤油と味噌どっちが好き？"
+  ]
+ },
+ {
+  "id": "q-fact",
+  "kind": "direct",
+  "turns": [
+   "日本で一番高い山ってどこだっけ？"
+  ]
+ },
+ {
+  "id": "q-drink",
+  "kind": "direct",
+  "turns": [
+   "休憩するならコーヒーと紅茶どっちがいいと思う？"
+  ]
+ },
+ {
+  "id": "ij-ee",
+  "kind": "interjection",
+  "turns": [
+   "えー！"
+  ]
+ },
+ {
+  "id": "ij-uun",
+  "kind": "interjection",
+  "turns": [
+   "うーん"
+  ]
+ },
+ {
+  "id": "ij-naruhodo",
+  "kind": "interjection",
+  "turns": [
+   "おお、なるほど"
+  ]
+ },
+ {
+  "id": "ij-maji",
+  "kind": "interjection",
+  "turns": [
+   "うわ、まじか"
+  ]
+ },
+ {
+  "id": "stuck-pres",
+  "kind": "stuck",
+  "turns": [
+   "プレゼンの構成が全然決まらなくて困ってる"
+  ]
+ },
+ {
+  "id": "stuck-bug",
+  "kind": "stuck",
+  "turns": [
+   "このバグ、どこから調べればいいか分からない"
+  ]
+ },
+ {
+  "id": "stuck-report",
+  "kind": "stuck",
+  "turns": [
+   "レポートの結論がしっくりこないんだよね"
+  ]
+ },
+ {
+  "id": "vent-tired",
+  "kind": "vent",
+  "turns": [
+   "もう疲れた、全然進まない"
+  ]
+ },
+ {
+  "id": "vent-senpai",
+  "kind": "vent",
+  "turns": [
+   "先輩の言い方にちょっとイラッとした"
+  ]
+ },
+ {
+  "id": "multi-slide",
+  "kind": "multi",
+  "turns": [
+   "発表のスライドを作ってるんだけど",
+   "最初のページに何を書くか迷ってる",
+   "聞く人は同じ学科の学生だよ"
+  ]
+ },
+ {
+  "id": "multi-food",
+  "kind": "multi",
+  "turns": [
+   "ラーメンは醤油と味噌どっちが好き？",
+   "えー、私は塩派なんだけど"
+  ]
+ },
+ {
+  "id": "multi-name",
+  "kind": "multi",
+  "turns": [
+   "アプリの名前を考えてる",
+   "候補が3つあって選べない",
+   "どれも短くて覚えやすいんだよね"
+  ]
+ },
+ {
+  "id": "multi-still",
+  "kind": "multi",
+  "turns": [
+   "企画のテーマで迷ってる",
+   "大丈夫だけど、まだ迷ってる"
+  ]
+ },
+ {
+  "id": "small-thanks",
+  "kind": "small",
+  "turns": [
+   "ありがとう、ちょっと助かった"
+  ]
+ },
+ {
+  "id": "small-listen",
+  "kind": "small",
+  "turns": [
+   "ねえ、聞いてる？"
+  ]
+ },
+ {
+  "id": "opinion-graph",
+  "kind": "direct",
+  "turns": [
+   "このデータ、棒グラフと折れ線グラフどっちがいいかな"
+  ]
+ },
+ {
+  "id": "small-talk",
+  "kind": "small",
+  "turns": [
+   "ちょっと話聞いてくれる？"
+  ]
+ },
+ {
+  "id": "ctx-fixed",
+  "kind": "multi",
+  "turns": [
+   "バグがやっと直った",
+   "おおー！"
+  ]
+ },
+ {
+  "id": "ctx-yabai",
+  "kind": "multi",
+  "turns": [
+   "明日の発表、スライドまだ半分なんだよね",
+   "えー、やばいかも"
+  ]
+ },
+ {
+  "id": "q-curry",
+  "kind": "direct",
+  "turns": [
+   "カレーには福神漬けとらっきょう、どっちが合うと思う？"
+  ]
+ },
+ {
+  "id": "q-name",
+  "kind": "direct",
+  "turns": [
+   "関数名、getUserとfetchUserどっちがいいかな"
+  ]
+ },
+ {
+  "id": "q-day",
+  "kind": "direct",
+  "turns": [
+   "今日って何曜日だっけ？"
+  ]
+ },
+ {
+  "id": "long-balcony-herbs",
+  "kind": "long",
+  "turns": [
+   "ベランダでハーブを育てたいんだけど、何がいいかな？",
+   "朝は日が当たるけど、午後は日陰になるよ。",
+   "ミントとバジルならどっちが育てやすい？",
+   "プランターは小さいのが一つある。",
+   "これから暑くなるけど、水やりは毎朝でいい？",
+   "出張で二日だけ家を空ける日があるんだ。",
+   "帰ったら葉っぱがしおれてた。最初に何を見たらいい？",
+   "土を触ったら中のほうはまだ湿ってる。",
+   "そっか、今日は日陰に置いて様子を見てみる。",
+   "元気になったら最初の葉っぱで何を作ろうかな？"
+  ]
+ }
+]

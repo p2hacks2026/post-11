@@ -59,6 +59,32 @@ Get-Process -Name 'clang++','Unity','UnityShaderCompiler' -ErrorAction SilentlyC
 
 生成は temperature 0、上限60トークンで、最初の改行で止めます。起動時と相談終了時に、指示文と会話例だけを llama-server のスロットに読み込ませます。各ターンはその固定部分を再利用します。スロット外の RAM キャッシュは無効にしています。`INSPIRE_LLM_BENCHMARK=1` を指定すると、終了理由と生成時間などの計測値をコンソールに出します。
 
+## 架空の会話で返信を評価する
+
+`pc-inference` で次を実行します。本番と同じ引数を `llama_args(8092)` から取得し、評価専用のサーバーを起動します。26件の会話について、各ターンの判定、返信、定型文への切り替え、生成時間、トークン数を JSON で保存します。保存先はゲートウェイと同じ `local_only` の `eval/` です。`INSPIRE_LOCAL_ONLY` を指定した場合は、その配下の `eval/` に保存します。途中で失敗した場合は、終了時にそこまでの結果と失敗したケースのエラーを保存します。
+
+```powershell
+@'
+import socket
+import subprocess
+import sys
+from inspire_gateway.__main__ import llama_args
+
+with socket.socket() as probe:
+    probe.bind(("127.0.0.1", 8092))
+server = subprocess.Popen(llama_args(8092), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+try:
+    status = subprocess.call([sys.executable, "tools/eval_replies.py", "http://127.0.0.1:8092"])
+finally:
+    if server.poll() is None:
+        server.terminate()
+    server.wait()
+raise SystemExit(status)
+'@ | ./.venv/Scripts/python.exe -
+```
+
 ## データの扱い
 
 音声、文字起こし、会話の文脈、返信は推論に使う間だけメモリに置きます。次のターンの文字起こし要求を受けた時点で、それより前の発話の音声と認識結果を破棄します。相談終了時には待機中の文字起こしを取り消し、セッションデータを破棄します。
