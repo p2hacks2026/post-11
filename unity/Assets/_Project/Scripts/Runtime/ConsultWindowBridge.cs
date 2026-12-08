@@ -142,6 +142,8 @@ namespace KomariAR
             if (m_VoiceInput == null && m_CustomVoiceControl == null)
                 m_VoiceInput = FindFirstObjectByType<VoiceInput>();
 
+            DisableDebugInputInReleaseBuild();
+
             m_Arbiter = new ConsultMicArbiter(ResolveVoiceControl());
             ResetConsentUi();
         }
@@ -168,7 +170,12 @@ namespace KomariAR
         void OnDisable()
         {
             if (m_Controller != null)
+            {
                 m_Controller.OnViewModelChanged -= HandleViewModelChanged;
+                if (m_Controller.CurrentState != ConsultState.Idle)
+                    m_Controller.CloseConsult();
+            }
+
             if (m_MicConsentToggle != null)
                 m_MicConsentToggle.onValueChanged.RemoveListener(HandleMicToggleChanged);
             if (m_SendToPcConsentToggle != null)
@@ -221,6 +228,16 @@ namespace KomariAR
             var position = headPosition + direction * m_Distance + Vector3.up * m_HeightOffset;
             var rotation = Quaternion.LookRotation((position - headPosition).normalized, Vector3.up);
             transform.SetPositionAndRotation(position, rotation);
+        }
+
+        void DisableDebugInputInReleaseBuild()
+        {
+            if (Application.isEditor || Debug.isDebugBuild)
+                return;
+
+            var debugInput = GetComponent<ConsultDebugInput>();
+            if (debugInput != null)
+                debugInput.enabled = false;
         }
 
         IVoiceInputControl ResolveVoiceControl()
@@ -315,6 +332,7 @@ namespace KomariAR
                     ? ConsultInferenceMode.PcGateway
                     : ConsultInferenceMode.Fake;
                 m_Controller.SetInferenceMode(next);
+                SyncState(m_Controller.CurrentState);
             }
 
             GUILayout.Label($"State: {m_Controller.CurrentState}");
