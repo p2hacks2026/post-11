@@ -15,7 +15,7 @@ PICO SDK や XR Interaction Toolkit などの XR 依存は持たず、公開メ�
 
 ## 組み込み手順（概要）
 
-1. プロジェクトの `Packages/manifest.json` にローカルまたは Git 参照で `com.inspire.consult` を追加します。
+1. このパッケージはチームの Unity プロジェクトの `unity/Packages/com.inspire.consult` に置いてあり、Unity が埋め込みパッケージとして自動で読み込みます。`Packages/manifest.json` の編集は要りません。別のプロジェクトで使う場合だけ、`manifest.json` に `file:` 参照で追加します。
 2. `Runtime/Prefabs/ConsultButton.prefab` と `Runtime/Prefabs/ConsultPanel.prefab` をシーンに配置し、`ConsultController` に割り当てます。
 3. 日本語表示用の `TMP_FontAsset`（例: Noto Sans JP 動的フォントアセット）を `ConsultController` の `Override Font` に設定します（パッケージにはフォントを同梱しません）。
 4. XR 操作（レイ / ハンド）から `ConsultButton` / `ConsultPanel` の uGUI `Button` を押せるよう、組み込み先で `TrackedDeviceGraphicRaycaster` 等を追加するか、`ConsultController.OpenConsult()` / `CloseConsult()` を直接呼び出します。
