@@ -141,3 +141,8 @@ PR 説明には同じディレクトリの [PULL_REQUEST_TEMPLATE.md](PULL_REQUE
   Git Bash の裸の `python3` は Store エイリアスに当たり得る。
 
 AGENTS.md の指示とサンドボックスによる強制制限を混同しない。
+
+## 企画・仕様の参照
+
+コンセプト、仕様、MVP の範囲、実装の優先順位で迷ったら、まず [doc/inspire-plan.md](doc/inspire-plan.md) を読むこと。
+特に「1. コンセプト」と「6. 設計方針」に従って判断する。企画書にない判断が必要なときは、勝手に決めずユーザーに確認する。

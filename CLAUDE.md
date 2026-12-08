@@ -111,3 +111,8 @@
 - ライセンス未確認のコード・素材・依存の取り込み
 - 明示の許可なく `git push --force` / `git reset --hard` / 履歴の書き換え
 - `main` 上でのファイル編集・直接コミット、[AI_OPERATIONS_POLICY.md](AI_OPERATIONS_POLICY.md) §4 の条件を満たさないマージ
+
+## 企画・仕様の参照
+
+コンセプト、仕様、MVP の範囲、実装の優先順位で迷ったら、まず [doc/inspire-plan.md](doc/inspire-plan.md) を読むこと。
+特に「1. コンセプト」と「6. 設計方針」に従って判断する。企画書にない判断が必要なときは、勝手に決めずユーザーに確認する。
