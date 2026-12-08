@@ -38,7 +38,7 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 | `transcribe` | `job_id`, `turn_id`, `utterance_ids`（文字列の配列）, `deadline_ms` | 指定した発話の音声を時刻順につないで文字起こしし、判定する |
 | `generate` | `job_id`, `turn_id`, `deadline_ms`, `context`={`work_context`, `history`, `utterance`} | 返信を1つ作る。`history` は `{role: "assistant"|"user", text}` の古い順、最大6件 |
 | `cancel` | `job_id` | ジョブを取り消す。取り消したジョブの結果は返さない |
-| `displayed` | `job_id`, `turn_id`, `received_to_displayed_ms` | 計測用。結果を受け取ってから画面が変わるまで（Unity の時計）。返信の表示と、終了で閉じたときに送る |
+| `displayed` | `job_id`, `turn_id`, `received_to_displayed_ms`, `rtt_ms` | 計測用。結果を受け取ってから画面が変わるまで（Unity の時計）と、直近の `ping` で測った往復時間（未計測なら 0）。返信の表示と、終了で閉じたときに送る |
 | `ping` | `client_ms` | 往復時間の計測。相談の開始時と、以後10秒ごと |
 | `bye` | `reason`: `user_closed` / `user_ended` / `no_response` / `error` | 閉じる直前に送る。送らずに切れても同じ扱い |
 
@@ -60,7 +60,8 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 - `utterance_id` はゲートウェイが決める（`u1`, `u2`, …）。
 - 期限を過ぎたジョブは中止し、`error`(`deadline_exceeded`) を返す。結果は返さない。
 - `timings` の値はミリ秒。ゲートウェイの単調時計で、`ready` を送った時刻を 0 とする。
-  - `transcript.timings`: `speech_end`（最後の発話の終端を音声の時刻から換算）, `vad_end`（区間の終わりを検出）, `final`（`utterance_final` を送った）, `asr_start`, `asr_end`, `sent`
+  - `transcript.timings`: `speech_end`（最後の発話の終端サンプルを含む音声フレームを、ゲートウェイが受け取った時刻。
+    Unity がバッファーした音声をまとめて送っても、音声の時刻ではなく受信時刻で数える）, `vad_end`（区間の終わりを検出）, `final`（`utterance_final` を送った）, `asr_start`, `asr_end`, `sent`
   - `reply.timings`: `llm_start`, `llm_end`, `sent`, `prompt_chars`, `reply_chars`
 
 ## 6. 話し終わりの判定（PC）
@@ -109,6 +110,6 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 
 - ゲートウェイは、ターンごとに1行の JSON を `local_only/metrics/consult-YYYYMMDD.jsonl`（本体のチェックアウト側）に追記する。
   項目は `session_id`, `turn_id`, `intent`, `fallback`, `speech_end`, `vad_end`, `final`, `asr_start`, `asr_end`, `llm_start`, `llm_end`, `sent`,
-  `rtt_ms`, `received_to_displayed_ms`, `displayed_est`（`sent` ＋ 往復時間の半分 ＋ `received_to_displayed_ms`）, `total_ms`（`displayed_est` − `speech_end`）, `prompt_chars`, `reply_chars`。
+  `rtt_ms`（`displayed` の値）, `received_to_displayed_ms`, `displayed_est`（`sent` ＋ `rtt_ms` の半分 ＋ `received_to_displayed_ms`）, `total_ms`（`displayed_est` − `speech_end`）, `prompt_chars`, `reply_chars`。
 - 目標は `total_ms` が 3000 以下。終了の判定で閉じたターンも同じ式で記録する。
 - Unity はターンごとの内訳を Console（PICO では logcat）に1行で出す。本文は出さない。
