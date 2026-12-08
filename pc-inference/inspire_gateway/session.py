@@ -1,0 +1,253 @@
+"""One WebSocket consultation, including cancellation and display receipts."""
+import asyncio
+import logging
+import time
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
+
+from .audio import Audio
+from .language import FALLBACK, classify, make_prompt, validate_reply
+from .metrics import displayed_metric
+from .models import Inference
+from .protocol import CLIENT_MESSAGE, Bye, Cancel, Displayed, Generate, Hello, Ping, Transcribe
+
+LOGGER = logging.getLogger(__name__)
+BENCHMARK_LOGGER = logging.getLogger("uvicorn.error")
+ERROR_MESSAGES = {
+    "consent_required": "Both microphone and PC transmission consent are required.",
+    "bad_request": "Invalid consultation message.",
+    "unknown_utterance": "A requested utterance is unavailable.",
+    "deadline_exceeded": "The job deadline expired.",
+    "model_unavailable": "The inference models are unavailable.",
+    "internal": "The consultation request failed.",
+}
+
+
+class ErrorFrame(BaseModel):
+    type: Literal["error"] = "error"
+    code: str
+    message: str
+    job_id: str | None = None
+
+
+class Consultation:
+    def __init__(self, websocket, inference: Inference | None, record_metric):
+        self.websocket = websocket
+        self.inference = inference
+        self.record_metric = record_metric
+        self.session_id: str | None = None
+        self.ready_at = None
+        self.audio: Audio | None = None
+        self.is_closed = False
+        self.jobs: dict[str, asyncio.Task] = {}
+        self.used_job_ids: set[str] = set()
+        self.transcripts: dict[int, dict] = {}
+        self.displayable: dict[str, tuple[dict, dict | None]] = {}
+        self.displayed_turns: set[int] = set()
+
+    def clock(self) -> float:
+        return (time.perf_counter() - self.ready_at) * 1000
+
+    async def send(self, message: dict):
+        if not self.is_closed:
+            await self.websocket.send_json(message)
+
+    async def error(self, code: str, job_id: str | None = None):
+        await self.send(ErrorFrame(code=code, message=ERROR_MESSAGES[code], job_id=job_id)
+                        .model_dump(exclude_none=True))
+
+    async def run(self):
+        await self.websocket.accept()
+        try:
+            while not self.is_closed:
+                frame = await self.websocket.receive()
+                received_at = time.perf_counter()
+                if frame["type"] == "websocket.disconnect":
+                    break
+                if frame.get("bytes") is not None:
+                    if self.audio is None:
+                        await self.error("bad_request")
+                    else:
+                        received_ms = (received_at - self.ready_at) * 1000
+                        await self.audio.feed(frame["bytes"], received_ms)
+                    continue
+                await self._dispatch_text(frame["text"], received_at)
+        finally:
+            self.is_closed = True
+            for job in self.jobs.values():
+                job.cancel()
+            if self.audio is not None:
+                self.audio.close()
+            await asyncio.gather(*self.jobs.values(), return_exceptions=True)
+            self.jobs.clear()
+            self.transcripts.clear()
+            self.displayable.clear()
+
+    async def _dispatch_text(self, text: str, received_at: float):
+        try:
+            message = CLIENT_MESSAGE.validate_json(text)
+        except ValidationError:
+            await self.error("bad_request")
+            return
+
+        if self.audio is None:
+            if isinstance(message, Hello):
+                await self._hello(message)
+            else:
+                await self.error("bad_request")
+            return
+
+        if isinstance(message, Ping):
+            await self.send({"type": "pong", "client_ms": message.client_ms, "server_ms": self.clock()})
+        elif isinstance(message, Bye):
+            self.is_closed = True
+            await self.websocket.close()
+        elif isinstance(message, Cancel):
+            task = self.jobs.get(message.job_id)
+            if task is not None:
+                task.cancel()
+            self.displayable.pop(message.job_id, None)
+        elif isinstance(message, Displayed):
+            await self._displayed(message)
+        elif isinstance(message, (Transcribe, Generate)):
+            await self._start_job(message, received_at)
+        else:
+            await self.error("bad_request")
+
+    async def _hello(self, hello: Hello):
+        if not (hello.consent.mic and hello.consent.send_to_pc):
+            await self.error("consent_required")
+        elif self.inference is None:
+            await self.error("model_unavailable")
+        else:
+            self.session_id = hello.session_id
+            vad = self.inference.vad_factory()
+            self.audio = Audio(self.inference, vad, self.clock, self.send)
+            self.ready_at = time.perf_counter()
+            await self.send({"type": "ready", "session_id": hello.session_id, "server_ms": 0})
+            return
+        await self.websocket.close()
+        self.is_closed = True
+
+    async def _start_job(self, message: Transcribe | Generate, received_at: float):
+        job_id = message.job_id
+        if job_id in self.used_job_ids:
+            await self.error("bad_request", job_id)
+            return
+        self.used_job_ids.add(job_id)
+        expires_at = received_at + message.deadline_ms / 1000
+        task = asyncio.create_task(self._run_job(message, expires_at))
+        self.jobs[job_id] = task
+        task.add_done_callback(lambda _task: self.jobs.pop(job_id, None))
+
+    async def _run_job(self, message: Transcribe | Generate, expires_at: float):
+        try:
+            remaining_secs = expires_at - time.perf_counter()
+            if remaining_secs <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(remaining_secs):
+                if isinstance(message, Transcribe):
+                    result = await self._transcribe(message)
+                else:
+                    result = await self._generate(message)
+                if time.perf_counter() >= expires_at:
+                    raise TimeoutError
+                if result is not None:
+                    await self._deliver(result)
+        except TimeoutError:
+            await self.error("deadline_exceeded", message.job_id)
+        except Exception:
+            # Engine exceptions can include request content.
+            await self.error("internal", message.job_id)
+
+    async def _transcribe(self, request: Transcribe):
+        ids = request.utterance_ids
+        if len(set(ids)) != len(ids):
+            await self.error("bad_request", request.job_id)
+            return None
+        if any(utterance_id not in self.audio.finalized for utterance_id in ids):
+            await self.error("unknown_utterance", request.job_id)
+            return None
+        utterances = sorted(
+            (self.audio.finalized[utterance_id] for utterance_id in ids),
+            key=lambda utterance: (utterance.start_sample, utterance.end_sample),
+        )
+        self.audio.discard_finalized_before(utterances[0].id)
+        text, asr_start_ms, asr_end_ms = await self.audio.transcribe(utterances)
+        last = utterances[-1]
+        return {
+            "type": "transcript", "job_id": request.job_id, "turn_id": request.turn_id,
+            "text": text, "intent": classify(text),
+            "timings": {
+                "speech_end": last.speech_end_received_ms, "vad_end": last.vad_end_ms,
+                "final": last.final_ms, "asr_start": asr_start_ms, "asr_end": asr_end_ms,
+            },
+        }
+
+    async def _generate(self, request: Generate):
+        prompt = make_prompt(request.context)
+        completion = None
+        try:
+            completion, start_ms, end_ms = await self.inference.generate(prompt, self.clock)
+            finish_reason = completion.finish_reason
+            text, fallback = validate_reply(completion.text)
+        except asyncio.CancelledError:
+            self._benchmark_generation(request.job_id, "cancelled", None)
+            raise
+        except Exception:
+            # Upstream errors may carry request content, so use only the fixed fallback.
+            start_ms = end_ms = self.clock()
+            text, fallback = FALLBACK, True
+            finish_reason = "error"
+        self._benchmark_generation(request.job_id, finish_reason, end_ms - start_ms, completion)
+        return {
+            "type": "reply", "job_id": request.job_id, "turn_id": request.turn_id,
+            "text": text, "fallback": fallback,
+            "timings": {
+                "llm_start": start_ms, "llm_end": end_ms,
+                "prompt_chars": sum(len(message["content"]) for message in prompt),
+                "reply_chars": len(text),
+            },
+        }
+
+    def _benchmark_generation(self, job_id, reason, duration_ms, completion=None):
+        if self.inference.benchmark:
+            time_ms = "-" if duration_ms is None else f"{duration_ms:.1f}"
+            BENCHMARK_LOGGER.info(
+                "LLM_BENCHMARK session_id=%s job_id=%r finish_reason=%s llm_ms=%s prompt_ms=%s cached_tokens=%s",
+                self.session_id, job_id, reason, time_ms,
+                completion.prompt_ms if completion and completion.prompt_ms is not None else "-",
+                completion.cached_tokens if completion and completion.cached_tokens is not None else "-",
+            )
+
+    async def _deliver(self, result: dict):
+        result["timings"]["sent"] = self.clock()
+        turn_id = result["turn_id"]
+        job_id = result["job_id"]
+        metadata = {key: value for key, value in result.items() if key != "text"}
+        if result["type"] == "transcript":
+            self.transcripts[turn_id] = metadata
+            if result["intent"] == "end":
+                self.displayable[job_id] = (metadata, None)
+        elif turn_id in self.transcripts:
+            self.displayable[job_id] = (self.transcripts[turn_id], metadata)
+        await self.send(result)
+
+    async def _displayed(self, receipt: Displayed):
+        pair = self.displayable.get(receipt.job_id)
+        if not pair or pair[0]["turn_id"] != receipt.turn_id:
+            return
+        if receipt.turn_id in self.displayed_turns:
+            return
+        metric = displayed_metric(
+            self.session_id, receipt.turn_id, *pair, receipt.received_to_displayed_ms, receipt.rtt_ms,
+        )
+        try:
+            await asyncio.to_thread(self.record_metric, metric)
+        except OSError:
+            LOGGER.error("Could not append consultation metrics.")
+            await self.error("internal", receipt.job_id)
+            return
+        self.displayed_turns.add(receipt.turn_id)
+        self.displayable.pop(receipt.job_id, None)

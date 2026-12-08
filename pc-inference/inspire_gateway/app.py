@@ -1,0 +1,90 @@
+"""FastAPI entry point and readiness during model warm-up."""
+import asyncio
+from contextlib import asynccontextmanager
+from functools import partial
+import logging
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import httpx
+import numpy as np
+
+from .language import make_prompt
+from .metrics import append_metric
+from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
+from .protocol import Context
+from .resources import local_only
+from .session import Consultation
+
+LOGGER = logging.getLogger(__name__)
+
+
+def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
+    models = dict.fromkeys(("vad", "asr", "llm"), inference is not None)
+    ready_inference = inference
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        nonlocal ready_inference
+        if inference is not None:
+            yield
+            return
+        model_dir = local_only() / "llm" / "models"
+        llama = Llama()
+        active_inference = None
+
+        async def initialize():
+            nonlocal ready_inference, active_inference
+            try:
+                vad_factory = partial(Silero, model_dir / "silero_vad.onnx")
+                await asyncio.to_thread(vad_factory)
+                models["vad"] = True
+                asr = await asyncio.to_thread(
+                    Parakeet, model_dir / "parakeet-tdt_ctc-0.6b-ja-dialogue-int8",
+                )
+                active_inference = Inference(vad_factory, asr, llama, benchmark=llama.benchmark)
+                await active_inference.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), lambda: 0)
+                models["asr"] = True
+                await warm_llama(llama)
+                models["llm"] = True
+                ready_inference = active_inference
+            except Exception:
+                LOGGER.error("Inference model initialization failed.")
+
+        loading = asyncio.create_task(initialize())
+        try:
+            yield
+        finally:
+            loading.cancel()
+            await asyncio.gather(loading, return_exceptions=True)
+            if active_inference is not None:
+                await asyncio.to_thread(active_inference.close)
+            await llama.http.aclose()
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok" if all(models.values()) else "loading", "models": models}
+
+    @app.websocket("/v1/consult")
+    async def consult(websocket: WebSocket):
+        record_metric = partial(append_metric, metrics_dir or local_only() / "metrics")
+        try:
+            await Consultation(websocket, ready_inference, record_metric).run()
+        except WebSocketDisconnect:
+            pass
+
+    return app
+
+
+async def warm_llama(llama: Llama):
+    async with asyncio.timeout(90):
+        while True:
+            try:
+                response = await llama.http.get("/health", timeout=1)
+                if response.is_success:
+                    break
+            except httpx.RequestError:
+                pass
+            await asyncio.sleep(0.25)
+        await llama(make_prompt(Context(work_context="", history=[], utterance="少し迷っています。")))
