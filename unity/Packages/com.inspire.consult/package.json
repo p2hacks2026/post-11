@@ -1,0 +1,16 @@
+{
+  "name": "com.inspire.consult",
+  "version": "0.1.0",
+  "displayName": "Inspire Consult",
+  "description": "Voice consultation loop package for Inspire (protocol v1, XR-agnostic UI, PC gateway WebSocket inference, and EditMode tests).",
+  "unity": "6000.3",
+  "keywords": [
+    "inspire",
+    "consult",
+    "voice",
+    "websocket"
+  ],
+  "dependencies": {
+    "com.unity.ugui": "2.0.0"
+  }
+}
