@@ -1,5 +1,13 @@
 {
   "dependencies": {
+    "com.inspire.consult": {
+      "version": "file:com.inspire.consult",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {
+        "com.unity.ugui": "2.0.0"
+      }
+    },
     "com.unity.ai.navigation": {
       "version": "2.0.17",
       "depth": 0,

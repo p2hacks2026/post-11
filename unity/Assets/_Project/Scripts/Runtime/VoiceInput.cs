@@ -39,11 +39,15 @@ namespace KomariAR
         [SerializeField, Range(0.001f, 0.2f)] float m_VoiceThreshold = 0.015f;
 
         Coroutine m_Routine;
+        AudioClip m_Clip;
         Action<string> m_OnResult;
         bool m_StopRequested;
         string m_Device;
 
         public State state { get; private set; }
+
+        /// <summary>相談機能など外部からマイク開始が抑止されているか。</summary>
+        public bool isBlocked { get; private set; }
 
         /// <summary>音声認識モデルの読み込みが終わっているか。</summary>
         public bool isReady => m_Whisper != null && m_Whisper.IsLoaded;
@@ -93,8 +97,12 @@ namespace KomariAR
             switch (state)
             {
                 case State.Idle:
-                    if (!isReady)
+                    if (!isReady || isBlocked)
+                    {
+                        if (isBlocked)
+                            stateChanged?.Invoke();
                         return;
+                    }
                     m_OnResult = onResult;
                     m_StopRequested = false;
                     m_Routine = StartCoroutine(Listen());
@@ -105,14 +113,47 @@ namespace KomariAR
             }
         }
 
+        /// <summary>外部機能（相談など）からマイクの開始を抑止・解除する。</summary>
+        public void SetBlocked(bool blocked)
+        {
+            if (isBlocked == blocked)
+                return;
+            isBlocked = blocked;
+            stateChanged?.Invoke();
+        }
+
+        /// <summary>聞き取り中（または権限確認中）であれば録音を中止し、認識せず待機へ戻る。</summary>
+        public void CancelListening()
+        {
+            if (state == State.Recognizing)
+                return;
+            if (m_Routine == null && state == State.Idle && !Microphone.IsRecording(m_Device) && m_Clip == null)
+                return;
+
+            StopRecordingImmediate();
+            SetState(State.Idle);
+        }
+
         void OnDisable()
+        {
+            StopRecordingImmediate();
+            SetState(State.Idle);
+        }
+
+        void StopRecordingImmediate()
         {
             if (m_Routine != null)
                 StopCoroutine(m_Routine);
             m_Routine = null;
+            m_StopRequested = false;
+            m_OnResult = null;
             if (Microphone.IsRecording(m_Device))
                 Microphone.End(m_Device);
-            SetState(State.Idle);
+            if (m_Clip != null)
+            {
+                Destroy(m_Clip);
+                m_Clip = null;
+            }
         }
 
         IEnumerator Listen()
@@ -145,6 +186,13 @@ namespace KomariAR
 
             m_Device = null; // 既定のマイク
             var clip = Microphone.Start(m_Device, false, m_MaxSeconds, k_SampleRate);
+            m_Clip = clip;
+            if (clip == null)
+            {
+                Debug.LogWarning("[KomariAR] マイクの録音を開始できませんでした。");
+                m_Routine = null;
+                yield break;
+            }
             SetState(State.Listening);
 
             var window = new float[k_SampleRate / 10]; // 0.1 秒ぶん
@@ -202,6 +250,7 @@ namespace KomariAR
             {
                 // 無音を認識にかけると、でたらめな文章が出ることがあるので捨てる。
                 Destroy(clip);
+                m_Clip = null;
                 SetState(State.Idle);
                 m_Routine = null;
                 yield break;
@@ -210,6 +259,7 @@ namespace KomariAR
             var samples = new float[length];
             clip.GetData(samples, 0);
             Destroy(clip);
+            m_Clip = null;
 
             yield return Recognize(samples);
             m_Routine = null;

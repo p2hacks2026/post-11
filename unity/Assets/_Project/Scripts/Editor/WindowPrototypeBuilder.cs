@@ -461,6 +461,14 @@ namespace KomariAR.EditorTools
             return prefab;
         }
 
+        /// <summary>相談の窓プレハブを生成し、シーンに配置する。</summary>
+        static void BuildConsultWindow(Camera cam, VoiceInput voice)
+        {
+            var rounded = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd");
+            var shell = CreateWindowShell("ConsultWindow", ConsultWindowFactory.WindowWidth, ConsultWindowFactory.WindowHeight, rounded);
+            ConsultWindowFactory.BuildAndPlace(shell.root, shell.body, shell.window, rounded, cam, voice);
+        }
+
         /// <summary>手元だけ現実が見える窓をシーンに作る(机の上のキーボードとマウス用)。</summary>
         static void BuildDeskPassthrough(Camera cam)
         {
@@ -699,6 +707,9 @@ namespace KomariAR.EditorTools
             var voiceSo = new SerializedObject(voice);
             voiceSo.FindProperty("m_Whisper").objectReferenceValue = whisper;
             voiceSo.ApplyModifiedPropertiesWithoutUndo();
+
+            // 相談の窓（正面やや右側・他の窓と重ならない位置に配置）
+            BuildConsultWindow(cam, voice);
 
             // エディタ確認用シミュレータ。EditorOnly タグなので実機ビルドには含まれない。
             var simulatorPrefab = FindPrefab(KomariPaths.SimulatorPrefabName);

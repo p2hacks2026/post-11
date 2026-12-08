@@ -13,7 +13,8 @@
         "UnityEngine.UI",
         "Unity.RenderPipelines.Universal.Runtime",
         "Unity.XR.PICO",
-        "com.whisper.unity"
+        "com.whisper.unity",
+        "Inspire.Consult"
     ],
     "includePlatforms": [
         "Editor"
