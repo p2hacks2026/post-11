@@ -203,3 +203,56 @@ def test_cancel_waiting_speculative_decode_and_retry_same_utterance():
             inference.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel_mode", ["cancel", "deadline"])
+def test_cancelling_one_shared_transcribe_keeps_other_returning_transcript(cancel_mode):
+    async def run():
+        decode = SlowAsr()
+        inference = ObservableInference(decode)
+        wire = StubWire()
+        consultation = Consultation(wire, inference, None)
+        try:
+            wire.send(**HELLO)
+            running = asyncio.create_task(consultation.run())
+            assert (await wire.received())["type"] == "ready"
+            utterance_id = add_utterance(consultation, 1)
+            assert await asyncio.to_thread(decode.first_started.wait, 2)
+
+            first_deadline = 50 if cancel_mode == "deadline" else 3000
+            wire.send(
+                type="transcribe", job_id="first", turn_id=1,
+                utterance_ids=[utterance_id], deadline_ms=first_deadline,
+            )
+            wire.send(
+                type="transcribe", job_id="second", turn_id=1,
+                utterance_ids=[utterance_id], deadline_ms=3000,
+            )
+            wire.send(type="ping", client_ms=0)
+            assert (await wire.received())["type"] == "pong"
+
+            if cancel_mode == "cancel":
+                wire.send(type="cancel", job_id="first")
+                wire.send(type="ping", client_ms=1)
+                assert (await wire.received())["type"] == "pong"
+            else:
+                error = await wire.received()
+                assert (error["type"], error["code"], error["job_id"]) == (
+                    "error", "deadline_exceeded", "first",
+                )
+
+            decode.release_first.set()
+            transcript = await wire.received()
+            assert (transcript["type"], transcript["job_id"]) == ("transcript", "second")
+            assert decode.started == [1]
+
+            wire.send(type="bye", reason="user_closed")
+            await asyncio.wait_for(running, 2)
+            assert [
+                msg["job_id"] for msg in wire.sent if msg["type"] == "transcript"
+            ] == ["second"]
+        finally:
+            decode.release_first.set()
+            inference.close()
+
+    asyncio.run(run())

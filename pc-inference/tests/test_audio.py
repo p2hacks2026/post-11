@@ -12,13 +12,21 @@ class ScriptedVad:
     def __init__(self, events):
         self.events = events
         self.cursor = 0
+        self.active_start = 0
 
     def accept(self, samples):
         self.cursor += len(samples)
-        return VadFrame(*self.events.get(self.cursor, (None, [])))
+        frame = VadFrame(*self.events.get(self.cursor, (None, [])))
+        if frame.start_sample is not None:
+            self.active_start = frame.start_sample
+        return frame
 
     def cut_at(self, end_sample):
-        return clip(0, end_sample) if end_sample < self.cursor else None
+        if end_sample >= self.cursor:
+            return None
+        segment = clip(self.active_start, end_sample)
+        self.active_start = end_sample
+        return segment
 
 
 class StubAsr:
@@ -28,6 +36,20 @@ class StubAsr:
 
     async def transcribe(self, _samples, _clock):
         self.calls += 1
+        return self.text, 0, 0
+
+
+class DelayedAsr:
+    def __init__(self, text, *, release_first_n=0):
+        self.text = text
+        self.release_first_n = release_first_n
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def transcribe(self, _samples, _clock):
+        self.calls += 1
+        if self.calls > self.release_first_n:
+            await self.release.wait()
         return self.text, 0, 0
 
 
@@ -154,5 +176,168 @@ def test_speech_end_uses_frame_arrival_after_buffered_audio():
         row = displayed_metric("session", 1, transcript, None, 10, 4)
         assert row["total_ms"] == 529
         audio.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("text", "completes_at_800ms", "finalizes_at_800ms"), [
+    ("相談です。", True, True),
+    ("迷っているけど。", True, False),
+    ("相談です。", False, False),
+])
+def test_slow_speculative_asr_waits_then_finalizes_by_ending(
+    text, completes_at_800ms, finalizes_at_800ms,
+):
+    async def run():
+        end = 8192 - LONG_PAUSE % WINDOW_SAMPLES
+        asr = DelayedAsr(text)
+        messages = []
+
+        async def send(message):
+            messages.append(message)
+
+        events = {512: (0, []), 12288: (None, [clip(0, end)])}
+        audio = Audio(asr, ScriptedVad(events), lambda: 0, send)
+        try:
+            # Past 0.5 s while speculative ASR is still running: must wait.
+            await feed_to(audio, end + SHORT_PAUSE + WINDOW_SAMPLES)
+            assert [msg["type"] for msg in messages] == ["speech_start"]
+
+            # Around 0.8 s after speech end.
+            at_800ms = ((end + 12800) // WINDOW_SAMPLES + 1) * WINDOW_SAMPLES
+            await feed_to(audio, at_800ms - WINDOW_SAMPLES)
+            assert [msg["type"] for msg in messages] == ["speech_start"]
+
+            if completes_at_800ms:
+                asr.release.set()
+                await asyncio.sleep(0)
+
+            await feed_to(audio, at_800ms)
+            if finalizes_at_800ms:
+                assert messages[-1]["type"] == "utterance_final"
+                assert messages[-1]["end_audio_ms"] == end / 16
+                assert await audio.transcribe([audio.finalized["u1"]]) == (text, 0, 0)
+                assert asr.calls == 1
+                return
+
+            assert [msg["type"] for msg in messages] == ["speech_start"]
+            await feed_to(audio, end + LONG_PAUSE - WINDOW_SAMPLES)
+            assert [msg["type"] for msg in messages] == ["speech_start"]
+            await feed_to(audio, end + LONG_PAUSE)
+            assert messages[-1]["type"] == "utterance_final"
+            assert messages[-1]["end_audio_ms"] == end / 16
+        finally:
+            audio.close()
+
+    asyncio.run(run())
+
+
+def test_discard_finalized_before_through_real_finalization():
+    async def run():
+        # Let u1's speculative decodes finish immediately so u1 finalizes at SHORT_PAUSE,
+        # while u2..u4 stay pending so we also verify their recognitions are cancelled on discard.
+        asr = DelayedAsr("相談です。", release_first_n=2)
+        messages = []
+
+        async def send(message):
+            messages.append(message)
+
+        u2_start = 25600
+        u2_end = u2_start + MAX_UTTERANCE
+        u3_end = u2_end + 2432
+        u4_start = u3_end + LONG_PAUSE + 4096
+        u4_end = u4_start + 2048
+        events = {
+            512: (0, []),
+            6144: (None, [clip(0, 4096)]),
+            8704: (8192, []),
+            14336: (None, [clip(8192, 12288)]),
+            u2_start + WINDOW_SAMPLES: (u2_start, []),
+            ((u3_end // WINDOW_SAMPLES) + 4) * WINDOW_SAMPLES: (None, [clip(u2_end, u3_end)]),
+            ((u4_start // WINDOW_SAMPLES) + 1) * WINDOW_SAMPLES: (u4_start, []),
+            ((u4_end // WINDOW_SAMPLES) + 4) * WINDOW_SAMPLES: (None, [clip(u4_start, u4_end)]),
+        }
+        audio = Audio(asr, ScriptedVad(events), lambda: 0, send)
+        try:
+            await feed_to(audio, ((u4_end + LONG_PAUSE) // WINDOW_SAMPLES + 1) * WINDOW_SAMPLES)
+            final_ids = [msg["utterance_id"] for msg in messages if msg["type"] == "utterance_final"]
+            assert final_ids == ["u1", "u2", "u3", "u4"]
+            assert list(audio.finalized) == ["u1", "u2", "u3", "u4"]
+            assert len(audio.finalized["u1"].segments) == 2
+            assert audio.finalized["u2"].end_sample - audio.finalized["u2"].start_sample == MAX_UTTERANCE
+
+            u2_recognition = audio.finalized["u2"].recognition
+            u3_recognition = audio.finalized["u3"].recognition
+            u4_recognition = audio.finalized["u4"].recognition
+
+            audio.discard_finalized_before("u3")
+            await asyncio.sleep(0)
+            assert list(audio.finalized) == ["u3", "u4"]
+            assert u2_recognition.cancelled()
+            assert not u3_recognition.cancelled()
+            assert not u4_recognition.cancelled()
+
+            audio.discard_finalized_before("u4")
+            await asyncio.sleep(0)
+            assert list(audio.finalized) == ["u4"]
+            assert u3_recognition.cancelled()
+            assert not u4_recognition.cancelled()
+        finally:
+            audio.close()
+
+    asyncio.run(run())
+
+
+def test_shared_recognition_survives_single_waiter_cancel_and_cancels_when_none_left():
+    async def run():
+        asr = DelayedAsr("相談です。")
+
+        async def send(_message):
+            pass
+
+        end = 8192 - LONG_PAUSE % WINDOW_SAMPLES
+        audio = Audio(asr, ScriptedVad({512: (0, []), 12288: (None, [clip(0, end)])}), lambda: 0, send)
+        try:
+            await feed_to(audio, end + LONG_PAUSE)
+            utterance = audio.finalized["u1"]
+            shared = utterance.recognition
+            assert shared is not None and not shared.done()
+
+            first = asyncio.create_task(audio.transcribe([utterance]))
+            second = asyncio.create_task(audio.transcribe([utterance]))
+            await asyncio.sleep(0)
+
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert not shared.cancelled()
+            assert utterance.recognition is shared
+
+            asr.release.set()
+            assert await second == ("相談です。", 0, 0)
+            assert asr.calls == 1
+
+            # When every waiter on a new pending recognition is cancelled, the task cancels.
+            asr.release.clear()
+            utterance.recognition = None
+            third = asyncio.create_task(audio.transcribe([utterance]))
+            fourth = asyncio.create_task(audio.transcribe([utterance]))
+            await asyncio.sleep(0)
+            pending = utterance.recognition
+            assert pending is not None and not pending.done()
+
+            third.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await third
+            assert not pending.cancelled()
+
+            fourth.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await fourth
+            await asyncio.sleep(0)
+            assert pending.cancelled()
+            assert utterance.recognition is None
+        finally:
+            audio.close()
 
     asyncio.run(run())

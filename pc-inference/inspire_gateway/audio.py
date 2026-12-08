@@ -26,6 +26,7 @@ class Utterance:
     speech_end_received_ms: float = 0
     final_ms: float = 0
     recognition: asyncio.Task[Recognition] | None = None
+    recognition_waiters: int = 0
 
     @property
     def end_sample(self) -> int:
@@ -37,6 +38,7 @@ class Utterance:
                 self.recognition.exception()
             self.recognition.cancel()
             self.recognition = None
+        self.recognition_waiters = 0
 
 
 class Audio:
@@ -159,13 +161,24 @@ class Audio:
             self.finalized.pop(oldest_id).cancel_recognition()
 
     async def transcribe(self, utterances: list[Utterance]) -> Recognition:
-        if len(utterances) == 1:
-            utterance = utterances[0]
-            recognition = utterance.recognition
-            if recognition is None or recognition.cancelling():
-                recognition = utterance.recognition = self._start_recognition(utterances)
-            return await recognition
-        return await self._start_recognition(utterances)
+        if len(utterances) != 1:
+            return await self._start_recognition(utterances)
+        utterance = utterances[0]
+        recognition = utterance.recognition
+        if recognition is None or recognition.cancelled() or recognition.cancelling():
+            recognition = utterance.recognition = self._start_recognition(utterances)
+            utterance.recognition_waiters = 0
+        utterance.recognition_waiters += 1
+        try:
+            return await asyncio.shield(recognition)
+        except asyncio.CancelledError:
+            is_last_waiter = utterance.recognition is recognition and utterance.recognition_waiters == 1
+            if is_last_waiter and not recognition.done():
+                utterance.cancel_recognition()
+            raise
+        finally:
+            if utterance.recognition is recognition:
+                utterance.recognition_waiters -= 1
 
     def _start_recognition(self, utterances: list[Utterance]) -> asyncio.Task[Recognition]:
         samples = np.concatenate([
