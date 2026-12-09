@@ -686,6 +686,7 @@ namespace KomariAR.EditorTools
 
             // 手元だけ現実が見える窓(キーボードとマウス用)
             BuildDeskPassthrough(cam);
+            SettingsBuilder.Build(rig, cam);
 
             // 両手でつまんで拡大縮小(どこをつまんでも効く)
             var scalerGo = new GameObject("Two Hand Scaler");
