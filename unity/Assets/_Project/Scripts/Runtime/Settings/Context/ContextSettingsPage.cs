@@ -58,6 +58,7 @@ namespace KomariAR.Settings
             public GameObject Root;
             public TMP_Text TextLabel;
             public Button DeleteButton;
+            public TMP_Text DeleteButtonLabel;
         }
 
         sealed class ListSectionView
@@ -77,39 +78,41 @@ namespace KomariAR.Settings
         }
 
         const string k_EmptyPlaceholder = "（まだありません）";
-        const string k_ConflictNotice = "PC で整理が入りました。最新の内容を表示します";
+        const string k_DeleteLabel = "削除";
+        const string k_DeleteConfirmLabel = "もう一度押すと\n削除";
         const float k_DefaultNoticeDurationSeconds = 6f;
-        const float k_ConflictNoticeDurationSeconds = 8f;
+        const float k_DeleteConfirmTimeoutSeconds = 4f;
+        // 権限確認ダイアログ以外の開始失敗でボタンが固まらないよう、Idle のままなら解除する猶予。
+#if UNITY_ANDROID && !UNITY_EDITOR
+        const float k_VoiceStartGraceSeconds = 15f;
+#else
+        const float k_VoiceStartGraceSeconds = 0.5f;
+#endif
 
-        static readonly Color k_CardBgColor = new Color(0.14f, 0.16f, 0.22f, 0.96f);
-        static readonly Color k_TopBarBgColor = new Color(0.11f, 0.13f, 0.18f, 0.96f);
-        static readonly Color k_NoticeBgColor = new Color(0.24f, 0.20f, 0.10f, 0.96f);
-        static readonly Color k_NoticeInfoBgColor = new Color(0.12f, 0.24f, 0.30f, 0.96f);
-        static readonly Color k_ScrollbarTrackColor = new Color(0.18f, 0.21f, 0.28f, 0.85f);
-        static readonly Color k_ScrollbarHandleColor = new Color(0.46f, 0.54f, 0.68f, 0.95f);
+        static readonly float k_ButtonHeight = SettingsUiFactory.MinButtonHeight;
 
-        static readonly Color k_TextPrimaryColor = new Color(0.95f, 0.97f, 1f, 1f);
-        static readonly Color k_TextMutedColor = new Color(0.62f, 0.68f, 0.78f, 0.78f);
+        static readonly Color k_TopBarBgColor = new Color(0.09f, 0.12f, 0.17f, 0.94f);
+        static readonly Color k_NoticeWarningBgColor = new Color(0.30f, 0.22f, 0.08f, 0.96f);
+        static readonly Color k_NoticeInfoBgColor = new Color(0.10f, 0.25f, 0.31f, 0.96f);
+        static readonly Color k_NoticeEmptyBgColor = new Color(0f, 0f, 0f, 0f);
+
+        static readonly Color k_TextDisabledColor = new Color(0.76f, 0.80f, 0.86f, 0.45f);
         static readonly Color k_TextHeaderColor = new Color(0.76f, 0.88f, 1f, 1f);
-        static readonly Color k_StatusNormalColor = new Color(0.84f, 0.92f, 1f, 1f);
+        static readonly Color k_StatusNormalColor = new Color(0.86f, 0.93f, 1f, 1f);
         static readonly Color k_StatusWarningColor = new Color(1f, 0.78f, 0.42f, 1f);
         static readonly Color k_ReasonTextColor = new Color(1f, 0.78f, 0.46f, 1f);
 
-        static readonly Color k_ButtonNormal = new Color(0.26f, 0.31f, 0.40f, 1f);
-        static readonly Color k_ButtonHighlighted = new Color(0.36f, 0.44f, 0.56f, 1f);
-        static readonly Color k_ButtonPressed = new Color(0.16f, 0.52f, 0.80f, 1f);
+        static readonly Color k_SaveNormal = new Color(0.13f, 0.54f, 0.44f, 1f);
+        static readonly Color k_SaveHighlighted = new Color(0.18f, 0.68f, 0.56f, 1f);
+        static readonly Color k_SavePressed = new Color(0.09f, 0.40f, 0.32f, 1f);
 
-        static readonly Color k_PrimaryNormal = new Color(0.16f, 0.46f, 0.74f, 1f);
-        static readonly Color k_PrimaryHighlighted = new Color(0.24f, 0.58f, 0.88f, 1f);
-        static readonly Color k_PrimaryPressed = new Color(0.10f, 0.34f, 0.58f, 1f);
+        static readonly Color k_DeleteNormal = new Color(0.56f, 0.22f, 0.24f, 1f);
+        static readonly Color k_DeleteHighlighted = new Color(0.70f, 0.30f, 0.32f, 1f);
+        static readonly Color k_DeletePressed = new Color(0.42f, 0.14f, 0.16f, 1f);
 
-        static readonly Color k_SaveNormal = new Color(0.13f, 0.52f, 0.42f, 1f);
-        static readonly Color k_SaveHighlighted = new Color(0.18f, 0.66f, 0.54f, 1f);
-        static readonly Color k_SavePressed = new Color(0.09f, 0.38f, 0.30f, 1f);
-
-        static readonly Color k_DeleteNormal = new Color(0.62f, 0.22f, 0.24f, 1f);
-        static readonly Color k_DeleteHighlighted = new Color(0.78f, 0.30f, 0.32f, 1f);
-        static readonly Color k_DeletePressed = new Color(0.46f, 0.14f, 0.16f, 1f);
+        static readonly Color k_DeleteConfirmNormal = new Color(0.84f, 0.20f, 0.20f, 1f);
+        static readonly Color k_DeleteConfirmHighlighted = new Color(0.95f, 0.32f, 0.30f, 1f);
+        static readonly Color k_DeleteConfirmPressed = new Color(0.64f, 0.12f, 0.12f, 1f);
 
         static readonly Color k_VoiceListeningTint = new Color(0.95f, 0.36f, 0.36f, 1f);
         static readonly Color k_VoiceRecognizingTint = new Color(0.95f, 0.76f, 0.32f, 1f);
@@ -120,22 +123,23 @@ namespace KomariAR.Settings
         [SerializeField] TMP_FontAsset m_Font = null;
         [SerializeField] Sprite m_RoundedSprite = null;
 
+        readonly ContextEditState m_EditState = new ContextEditState();
+
         bool m_IsBuilt;
         bool m_IsShown;
-        bool m_IsEditing;
-        bool m_HasDraftChanges;
-        bool m_IsSaving;
         bool m_IsIntegratePending;
-        int m_EditBaseRevision;
-        int m_EditSessionToken;
         SectionKind m_ExpandedSection = SectionKind.None;
         VoiceActionKind m_ActiveVoiceAction = VoiceActionKind.None;
+        bool m_VoiceAwaitingStart;
+        float m_VoiceStartGraceUntilUnscaledTime;
 
-        ContextStateMessage m_LatestServerState;
-        ContextDocument m_Draft;
+        SectionKind m_PendingDeleteSection = SectionKind.None;
+        int m_PendingDeleteIndex = -1;
+        float m_PendingDeleteUntilUnscaledTime;
 
         string m_NoticeMessage = string.Empty;
         bool m_NoticeIsWarning;
+        bool m_NoticeIsSticky;
         float m_NoticeUntilUnscaledTime;
 
         int m_UiLayer;
@@ -144,13 +148,13 @@ namespace KomariAR.Settings
         TMP_Text m_StatusLabel;
         Button m_IntegrateButton;
         TMP_Text m_IntegrateButtonLabel;
-        GameObject m_NoticeBanner;
         Image m_NoticeBannerImage;
         TMP_Text m_NoticeLabel;
         GameObject m_BottomBar;
         Button m_SaveButton;
         TMP_Text m_SaveButtonLabel;
         Button m_RevertButton;
+        TMP_Text m_RevertButtonLabel;
 
         TextSectionView m_PurposeView;
         TextSectionView m_DiscussionView;
@@ -161,6 +165,8 @@ namespace KomariAR.Settings
         public string Title => "コンテキスト";
         public int Order => 10;
 
+        bool IsVoiceBusy => m_VoiceInput != null && m_VoiceInput.state != VoiceInput.State.Idle;
+
         public void Build(RectTransform parent)
         {
             if (m_IsBuilt || parent == null)
@@ -169,9 +175,9 @@ namespace KomariAR.Settings
             m_UiLayer = parent.gameObject.layer;
 
             m_PageRoot = CreateUIObject("ContextSettingsRoot", parent);
-            Stretch(m_PageRoot, 0f, 0f, 0f, 0f);
+            SettingsUiFactory.Stretch(m_PageRoot, 0f, 0f, 0f, 0f);
             var rootLayout = m_PageRoot.gameObject.AddComponent<VerticalLayoutGroup>();
-            rootLayout.padding = new RectOffset(12, 12, 10, 10);
+            rootLayout.padding = new RectOffset(10, 10, 8, 8);
             rootLayout.spacing = 10f;
             rootLayout.childControlWidth = true;
             rootLayout.childControlHeight = true;
@@ -193,6 +199,10 @@ namespace KomariAR.Settings
             ResolveDependencies();
             SubscribeEvents();
 
+            var resumedNotice = m_EditState.OnTabShown();
+            if (!string.IsNullOrEmpty(resumedNotice) && string.IsNullOrEmpty(m_NoticeMessage))
+                ShowNotice(resumedNotice, isWarning: false, k_DefaultNoticeDurationSeconds);
+
             if (m_Client != null)
                 m_Client.Connect();
 
@@ -203,27 +213,59 @@ namespace KomariAR.Settings
         {
             m_IsShown = false;
             CancelActiveVoiceIfOwned();
+            ClearPendingDelete();
             UnsubscribeEvents();
 
             if (m_Client != null)
                 m_Client.Disconnect();
 
-            ExitEditMode();
+            m_EditState.OnTabHidden();
+            if (!m_EditState.IsEditing)
+                m_ExpandedSection = SectionKind.None;
+
             m_IsIntegratePending = false;
-            ClearNotice();
+            if (!m_EditState.HasDraftChanges)
+                ClearNotice();
+
             RefreshAllUi();
         }
 
         void Update()
         {
-            if (!m_IsShown || string.IsNullOrEmpty(m_NoticeMessage))
+            if (!m_IsShown)
                 return;
 
-            if (Time.unscaledTime >= m_NoticeUntilUnscaledTime)
+            var now = Time.unscaledTime;
+            var needsRefresh = false;
+
+            if (!string.IsNullOrEmpty(m_NoticeMessage) && !m_NoticeIsSticky && now >= m_NoticeUntilUnscaledTime)
             {
                 ClearNotice();
                 RefreshNoticeBanner();
             }
+
+            if (m_PendingDeleteSection != SectionKind.None && now >= m_PendingDeleteUntilUnscaledTime)
+            {
+                ClearPendingDelete();
+                needsRefresh = true;
+            }
+
+            if (m_ActiveVoiceAction != VoiceActionKind.None && m_VoiceAwaitingStart)
+            {
+                if (IsVoiceBusy)
+                {
+                    m_VoiceAwaitingStart = false;
+                }
+                else if (now >= m_VoiceStartGraceUntilUnscaledTime)
+                {
+                    m_ActiveVoiceAction = VoiceActionKind.None;
+                    m_VoiceAwaitingStart = false;
+                    needsRefresh = true;
+                }
+            }
+
+            if (needsRefresh)
+                RefreshAllUi();
         }
 
         void OnDestroy()
@@ -293,7 +335,7 @@ namespace KomariAR.Settings
         {
             if (state != ContextConnectionState.Connected)
             {
-                m_IsSaving = false;
+                m_EditState.OnErrorOrDisconnect();
                 m_IsIntegratePending = false;
             }
 
@@ -302,40 +344,33 @@ namespace KomariAR.Settings
 
         void HandleStateReceived(ContextStateMessage state)
         {
-            m_LatestServerState = state;
             if (state != null && !state.Integrating)
                 m_IsIntegratePending = false;
 
-            // 編集中は下書きを保持し、状態行のみ更新する。非編集中は即座に最新内容へ更新する。
+            var warning = m_EditState.OnStateReceived(state);
+            if (!string.IsNullOrEmpty(warning))
+                ShowStickyWarning(warning);
+
             RefreshAllUi();
         }
 
         void HandleSavedReceived(ContextSavedMessage saved)
         {
-            m_IsSaving = false;
-            if (m_LatestServerState != null && m_Draft != null)
-            {
-                m_LatestServerState = new ContextStateMessage(
-                    saved.Revision,
-                    m_Draft.Clone(),
-                    m_LatestServerState.Integrating,
-                    m_LatestServerState.Consulting,
-                    m_LatestServerState.Listening,
-                    m_LatestServerState.PendingCount,
-                    m_LatestServerState.LastIntegration);
-            }
-
-            ExitEditMode();
+            m_EditState.OnSavedReceived(saved);
+            m_ExpandedSection = SectionKind.None;
+            m_ActiveVoiceAction = VoiceActionKind.None;
+            m_VoiceAwaitingStart = false;
+            ClearPendingDelete();
             ShowNotice("保存しました", isWarning: false, k_DefaultNoticeDurationSeconds);
             RefreshAllUi();
         }
 
         void HandleConflictReceived(ContextConflictMessage conflict)
         {
-            m_IsSaving = false;
-            CancelActiveVoiceIfOwned();
-            ExitEditMode();
-            ShowNotice(k_ConflictNotice, isWarning: true, k_ConflictNoticeDurationSeconds);
+            var warning = m_EditState.OnConflictReceived(conflict);
+            if (!string.IsNullOrEmpty(warning))
+                ShowStickyWarning(warning);
+
             RefreshAllUi();
         }
 
@@ -354,19 +389,25 @@ namespace KomariAR.Settings
 
         void HandleErrorReceived(ContextErrorMessage error)
         {
-            m_IsSaving = false;
+            m_EditState.OnErrorOrDisconnect();
             m_IsIntegratePending = false;
-            var message = string.IsNullOrEmpty(error.Code)
-                ? "操作に失敗しました"
-                : $"操作に失敗しました（{error.Code}）";
-            ShowNotice(message, isWarning: true, k_DefaultNoticeDurationSeconds);
+            ShowNotice(ContextMessages.FormatErrorCode(error.Code), isWarning: true, k_DefaultNoticeDurationSeconds);
             RefreshAllUi();
         }
 
         void HandleVoiceStateChanged()
         {
-            if (m_VoiceInput != null && m_VoiceInput.state == VoiceInput.State.Idle)
+            if (m_VoiceInput == null)
+                return;
+
+            if (m_VoiceInput.state != VoiceInput.State.Idle)
+            {
+                m_VoiceAwaitingStart = false;
+            }
+            else if (!m_VoiceAwaitingStart)
+            {
                 m_ActiveVoiceAction = VoiceActionKind.None;
+            }
 
             RefreshAllUi();
         }
@@ -389,30 +430,19 @@ namespace KomariAR.Settings
 
         void HandleSectionEditToggleClicked(SectionKind kind)
         {
+            ClearPendingDelete();
             if (m_ExpandedSection == kind)
             {
                 CancelActiveVoiceIfOwned();
-                if (!m_HasDraftChanges)
-                    ExitEditMode();
-                else
-                    m_ExpandedSection = SectionKind.None;
+                m_ExpandedSection = SectionKind.None;
+                m_EditState.EndEditIfUnmodified();
                 RefreshAllUi();
                 return;
             }
 
-            if (!m_IsEditing)
-            {
-                if (m_Client == null || !m_Client.IsConnected || m_LatestServerState == null)
-                    return;
-
-                m_IsEditing = true;
-                m_HasDraftChanges = false;
-                m_EditSessionToken++;
-                m_EditBaseRevision = m_LatestServerState.Revision;
-                m_Draft = m_LatestServerState.Context != null
-                    ? m_LatestServerState.Context.Clone()
-                    : new ContextDocument();
-            }
+            var isConnected = m_Client != null && m_Client.IsConnected;
+            if (!m_EditState.BeginEdit(isConnected))
+                return;
 
             CancelActiveVoiceIfOwned();
             m_ExpandedSection = kind;
@@ -421,6 +451,7 @@ namespace KomariAR.Settings
 
         void HandleVoiceActionClicked(VoiceActionKind action)
         {
+            ClearPendingDelete();
             ResolveDependencies();
             if (m_VoiceInput == null || m_VoiceInput.isBlocked || !m_VoiceInput.isReady)
             {
@@ -435,63 +466,71 @@ namespace KomariAR.Settings
                 return;
             }
 
-            if (m_VoiceInput.state != VoiceInput.State.Idle)
+            if (m_VoiceInput.state != VoiceInput.State.Idle || m_VoiceAwaitingStart)
                 return;
 
-            if (!m_IsEditing)
+            if (!m_EditState.IsEditing || m_EditState.IsSaving || m_EditState.Draft == null)
                 return;
 
-            if ((action == VoiceActionKind.AddIdea && m_Draft.Ideas.Count >= ContextMessages.MaxListItems) ||
-                (action == VoiceActionKind.AddOpenIssue && m_Draft.OpenIssues.Count >= ContextMessages.MaxListItems))
+            if ((action == VoiceActionKind.AddIdea && m_EditState.Draft.Ideas.Count >= ContextMessages.MaxListItems) ||
+                (action == VoiceActionKind.AddOpenIssue && m_EditState.Draft.OpenIssues.Count >= ContextMessages.MaxListItems))
             {
                 ShowNotice($"一覧は最大 {ContextMessages.MaxListItems} 件までです", isWarning: true, k_DefaultNoticeDurationSeconds);
                 RefreshAllUi();
                 return;
             }
 
-            var capturedToken = m_EditSessionToken;
+            var capturedToken = m_EditState.SessionToken;
             m_ActiveVoiceAction = action;
+            m_VoiceAwaitingStart = true;
+            m_VoiceStartGraceUntilUnscaledTime = Time.unscaledTime + k_VoiceStartGraceSeconds;
+
             m_VoiceInput.Toggle(recognized => HandleVoiceRecognized(action, capturedToken, recognized));
+
+            if (m_VoiceInput.state != VoiceInput.State.Idle)
+                m_VoiceAwaitingStart = false;
+
             RefreshAllUi();
         }
 
         void HandleVoiceRecognized(VoiceActionKind action, int sessionToken, string recognizedText)
         {
-            if (!m_IsShown || !m_IsEditing || sessionToken != m_EditSessionToken || m_Draft == null)
+            if (!m_IsShown || !m_EditState.CanApplyVoiceResult(sessionToken))
                 return;
 
             var trimmed = (recognizedText ?? string.Empty).Trim();
             if (trimmed.Length == 0)
                 return;
 
+            var draft = m_EditState.Draft;
             var wasTruncated = false;
             var isListLimit = false;
 
             switch (action)
             {
                 case VoiceActionKind.ReplacePurpose:
-                    m_Draft.Purpose = ContextMessages.TruncateText(trimmed, ContextMessages.MaxTextLength, out wasTruncated);
+                    draft.Purpose = ContextMessages.TruncateText(trimmed, ContextMessages.MaxTextLength, out wasTruncated);
                     break;
                 case VoiceActionKind.AppendPurpose:
-                    m_Draft.Purpose = ContextMessages.AppendText(m_Draft.Purpose, trimmed, ContextMessages.MaxTextLength, out wasTruncated);
+                    draft.Purpose = ContextMessages.AppendText(draft.Purpose, trimmed, ContextMessages.MaxTextLength, out wasTruncated);
                     break;
                 case VoiceActionKind.ReplaceDiscussion:
-                    m_Draft.Discussion = ContextMessages.TruncateText(trimmed, ContextMessages.MaxTextLength, out wasTruncated);
+                    draft.Discussion = ContextMessages.TruncateText(trimmed, ContextMessages.MaxTextLength, out wasTruncated);
                     break;
                 case VoiceActionKind.AppendDiscussion:
-                    m_Draft.Discussion = ContextMessages.AppendText(m_Draft.Discussion, trimmed, ContextMessages.MaxTextLength, out wasTruncated);
+                    draft.Discussion = ContextMessages.AppendText(draft.Discussion, trimmed, ContextMessages.MaxTextLength, out wasTruncated);
                     break;
                 case VoiceActionKind.ReplaceCurrentIssue:
-                    m_Draft.CurrentIssue = ContextMessages.TruncateText(trimmed, ContextMessages.MaxTextLength, out wasTruncated);
+                    draft.CurrentIssue = ContextMessages.TruncateText(trimmed, ContextMessages.MaxTextLength, out wasTruncated);
                     break;
                 case VoiceActionKind.AppendCurrentIssue:
-                    m_Draft.CurrentIssue = ContextMessages.AppendText(m_Draft.CurrentIssue, trimmed, ContextMessages.MaxTextLength, out wasTruncated);
+                    draft.CurrentIssue = ContextMessages.AppendText(draft.CurrentIssue, trimmed, ContextMessages.MaxTextLength, out wasTruncated);
                     break;
                 case VoiceActionKind.AddIdea:
-                    AddListItem(m_Draft.Ideas, trimmed, out wasTruncated, out isListLimit);
+                    AddListItem(draft.Ideas, trimmed, out wasTruncated, out isListLimit);
                     break;
                 case VoiceActionKind.AddOpenIssue:
-                    AddListItem(m_Draft.OpenIssues, trimmed, out wasTruncated, out isListLimit);
+                    AddListItem(draft.OpenIssues, trimmed, out wasTruncated, out isListLimit);
                     break;
             }
 
@@ -501,7 +540,7 @@ namespace KomariAR.Settings
             }
             else
             {
-                m_HasDraftChanges = true;
+                m_EditState.MarkDraftChanged();
                 if (wasTruncated)
                 {
                     var limit = action == VoiceActionKind.AddIdea || action == VoiceActionKind.AddOpenIssue
@@ -531,78 +570,104 @@ namespace KomariAR.Settings
 
         void HandleDeleteListItemClicked(SectionKind kind, int index)
         {
-            if (!m_IsEditing || m_Draft == null)
+            if (!m_EditState.IsEditing || m_EditState.IsSaving || m_EditState.Draft == null)
                 return;
 
-            var targetList = kind == SectionKind.Ideas ? m_Draft.Ideas : m_Draft.OpenIssues;
+            var targetList = kind == SectionKind.Ideas ? m_EditState.Draft.Ideas : m_EditState.Draft.OpenIssues;
             if (index < 0 || index >= targetList.Count)
                 return;
 
+            // 1 回目で確認状態に切り替え、2 回目で実際に削除する（誤タップ防止）。
+            var isConfirmed = m_PendingDeleteSection == kind &&
+                              m_PendingDeleteIndex == index &&
+                              Time.unscaledTime < m_PendingDeleteUntilUnscaledTime;
+            if (!isConfirmed)
+            {
+                m_PendingDeleteSection = kind;
+                m_PendingDeleteIndex = index;
+                m_PendingDeleteUntilUnscaledTime = Time.unscaledTime + k_DeleteConfirmTimeoutSeconds;
+                RefreshAllUi();
+                return;
+            }
+
+            ClearPendingDelete();
             targetList.RemoveAt(index);
-            m_HasDraftChanges = true;
+            m_EditState.MarkDraftChanged();
             RefreshAllUi();
         }
 
         void HandleSaveClicked()
         {
-            if (!m_IsEditing || m_IsSaving || m_Draft == null || m_Client == null || !m_Client.IsConnected)
+            ClearPendingDelete();
+            var isConnected = m_Client != null && m_Client.IsConnected;
+            if (!m_EditState.CanStartSave(isConnected, IsVoiceBusy))
                 return;
 
             CancelActiveVoiceIfOwned();
-            if (m_Client.SendSave(m_EditBaseRevision, m_Draft, out var wasTruncated))
+            m_EditState.MarkSaveStarted();
+            if (m_Client.SendSave(m_EditState.BaseRevision, m_EditState.Draft, out var wasTruncated))
             {
-                m_IsSaving = true;
                 if (wasTruncated)
                     ShowNotice("上限を超えた部分を切り詰めて保存します", isWarning: true, k_DefaultNoticeDurationSeconds);
                 RefreshAllUi();
             }
             else
             {
+                m_EditState.MarkSaveFailedToSend();
                 ShowNotice("PC につながっていないため保存できません", isWarning: true, k_DefaultNoticeDurationSeconds);
-                RefreshNoticeBanner();
+                RefreshAllUi();
             }
         }
 
         void HandleRevertClicked()
         {
             CancelActiveVoiceIfOwned();
-            ExitEditMode();
+            ClearPendingDelete();
+            m_EditState.ResetEdit();
+            m_ExpandedSection = SectionKind.None;
             ClearNotice();
             RefreshAllUi();
         }
 
-        void ExitEditMode()
-        {
-            m_IsEditing = false;
-            m_HasDraftChanges = false;
-            m_IsSaving = false;
-            m_EditSessionToken++;
-            m_ExpandedSection = SectionKind.None;
-            m_ActiveVoiceAction = VoiceActionKind.None;
-            m_Draft = null;
-        }
-
         void CancelActiveVoiceIfOwned()
         {
-            if (m_ActiveVoiceAction == VoiceActionKind.None)
+            if (m_ActiveVoiceAction == VoiceActionKind.None && !m_VoiceAwaitingStart)
                 return;
 
             m_ActiveVoiceAction = VoiceActionKind.None;
+            m_VoiceAwaitingStart = false;
             if (m_VoiceInput != null && m_VoiceInput.state == VoiceInput.State.Listening)
                 m_VoiceInput.CancelListening();
+        }
+
+        void ClearPendingDelete()
+        {
+            m_PendingDeleteSection = SectionKind.None;
+            m_PendingDeleteIndex = -1;
+            m_PendingDeleteUntilUnscaledTime = 0f;
         }
 
         void ShowNotice(string text, bool isWarning, float durationSeconds)
         {
             m_NoticeMessage = text ?? string.Empty;
             m_NoticeIsWarning = isWarning;
+            m_NoticeIsSticky = false;
             m_NoticeUntilUnscaledTime = Time.unscaledTime + durationSeconds;
+        }
+
+        void ShowStickyWarning(string text)
+        {
+            m_NoticeMessage = text ?? string.Empty;
+            m_NoticeIsWarning = true;
+            m_NoticeIsSticky = true;
+            m_NoticeUntilUnscaledTime = float.PositiveInfinity;
         }
 
         void ClearNotice()
         {
             m_NoticeMessage = string.Empty;
             m_NoticeIsWarning = false;
+            m_NoticeIsSticky = false;
             m_NoticeUntilUnscaledTime = 0f;
         }
 
@@ -613,9 +678,10 @@ namespace KomariAR.Settings
         void BuildTopBar(RectTransform parent)
         {
             var bar = CreateImage("TopBar", parent, k_TopBarBgColor);
+            var barHeight = k_ButtonHeight + 12f;
             var barLayoutElement = bar.gameObject.AddComponent<LayoutElement>();
-            barLayoutElement.preferredHeight = 60f;
-            barLayoutElement.minHeight = 60f;
+            barLayoutElement.preferredHeight = barHeight;
+            barLayoutElement.minHeight = barHeight;
             barLayoutElement.flexibleHeight = 0f;
 
             var rowLayout = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -627,12 +693,12 @@ namespace KomariAR.Settings
             rowLayout.childForceExpandWidth = false;
             rowLayout.childForceExpandHeight = true;
 
-            m_StatusLabel = CreateText("StatusLabel", bar.rectTransform, "接続中", 18f, TextAlignmentOptions.MidlineLeft);
+            m_StatusLabel = CreateText("StatusLabel", bar.rectTransform, "接続中", 22f, TextAlignmentOptions.MidlineLeft);
             m_StatusLabel.color = k_StatusNormalColor;
             m_StatusLabel.textWrappingMode = TextWrappingModes.Normal;
             m_StatusLabel.enableAutoSizing = true;
-            m_StatusLabel.fontSizeMin = 13f;
-            m_StatusLabel.fontSizeMax = 18f;
+            m_StatusLabel.fontSizeMin = 16f;
+            m_StatusLabel.fontSizeMax = 22f;
             m_StatusLabel.overflowMode = TextOverflowModes.Ellipsis;
             m_StatusLabel.richText = false;
             var statusElement = m_StatusLabel.gameObject.AddComponent<LayoutElement>();
@@ -642,35 +708,35 @@ namespace KomariAR.Settings
                 "IntegrateButton",
                 bar.rectTransform,
                 "いますぐ整理",
-                19f,
-                k_PrimaryNormal,
-                k_PrimaryHighlighted,
-                k_PrimaryPressed);
+                23f,
+                SettingsUiFactory.AccentNormal,
+                SettingsUiFactory.AccentHighlighted,
+                SettingsUiFactory.AccentPressed);
             var buttonElement = m_IntegrateButton.gameObject.AddComponent<LayoutElement>();
-            buttonElement.preferredWidth = 176f;
-            buttonElement.minWidth = 160f;
+            buttonElement.preferredWidth = 220f;
+            buttonElement.minWidth = 200f;
+            buttonElement.preferredHeight = k_ButtonHeight;
+            buttonElement.minHeight = k_ButtonHeight;
             buttonElement.flexibleWidth = 0f;
             m_IntegrateButton.onClick.AddListener(HandleIntegrateClicked);
         }
 
         void BuildNoticeBanner(RectTransform parent)
         {
-            m_NoticeBannerImage = CreateImage("NoticeBanner", parent, k_NoticeBgColor);
-            m_NoticeBanner = m_NoticeBannerImage.gameObject;
-            var layoutElement = m_NoticeBanner.AddComponent<LayoutElement>();
-            layoutElement.preferredHeight = 42f;
-            layoutElement.minHeight = 42f;
+            // ポーク中にスクロール領域の位置が上下しないよう、通知枠の高さを常に確保しておく。
+            m_NoticeBannerImage = CreateImage("NoticeBanner", parent, k_NoticeEmptyBgColor);
+            var layoutElement = m_NoticeBannerImage.gameObject.AddComponent<LayoutElement>();
+            layoutElement.preferredHeight = 48f;
+            layoutElement.minHeight = 48f;
             layoutElement.flexibleHeight = 0f;
 
-            m_NoticeLabel = CreateText("NoticeLabel", m_NoticeBannerImage.rectTransform, string.Empty, 17f, TextAlignmentOptions.MidlineLeft);
+            m_NoticeLabel = CreateText("NoticeLabel", m_NoticeBannerImage.rectTransform, string.Empty, 20f, TextAlignmentOptions.MidlineLeft);
             m_NoticeLabel.textWrappingMode = TextWrappingModes.Normal;
             m_NoticeLabel.enableAutoSizing = true;
-            m_NoticeLabel.fontSizeMin = 13f;
-            m_NoticeLabel.fontSizeMax = 17f;
+            m_NoticeLabel.fontSizeMin = 16f;
+            m_NoticeLabel.fontSizeMax = 20f;
             m_NoticeLabel.richText = false;
-            Stretch(m_NoticeLabel.rectTransform, 14f, 14f, 4f, 4f);
-
-            m_NoticeBanner.SetActive(false);
+            SettingsUiFactory.Stretch(m_NoticeLabel.rectTransform, 14f, 14f, 4f, 4f);
         }
 
         void BuildScrollArea(RectTransform parent)
@@ -681,7 +747,7 @@ namespace KomariAR.Settings
             areaElement.minHeight = 140f;
 
             var areaLayout = scrollAreaRect.gameObject.AddComponent<HorizontalLayoutGroup>();
-            areaLayout.spacing = 8f;
+            areaLayout.spacing = 10f;
             areaLayout.childControlWidth = true;
             areaLayout.childControlHeight = true;
             areaLayout.childForceExpandWidth = false;
@@ -703,8 +769,8 @@ namespace KomariAR.Settings
             m_ContentRect.sizeDelta = Vector2.zero;
 
             var contentLayout = m_ContentRect.gameObject.AddComponent<VerticalLayoutGroup>();
-            contentLayout.padding = new RectOffset(2, 2, 2, 6);
-            contentLayout.spacing = 12f;
+            contentLayout.padding = new RectOffset(2, 2, 2, 8);
+            contentLayout.spacing = 14f;
             contentLayout.childControlWidth = true;
             contentLayout.childControlHeight = true;
             contentLayout.childForceExpandWidth = true;
@@ -730,26 +796,26 @@ namespace KomariAR.Settings
             scrollRect.movementType = ScrollRect.MovementType.Clamped;
             scrollRect.inertia = true;
             scrollRect.decelerationRate = 0.135f;
-            scrollRect.scrollSensitivity = 25f;
+            scrollRect.scrollSensitivity = 35f;
             scrollRect.verticalScrollbar = scrollbar;
             scrollRect.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
         }
 
         Scrollbar BuildVerticalScrollbar(RectTransform parent)
         {
-            var trackImage = CreateImage("VerticalScrollbar", parent, k_ScrollbarTrackColor);
+            var trackImage = CreateImage("VerticalScrollbar", parent, SettingsUiFactory.ScrollTrackColor);
             trackImage.raycastTarget = true;
             var trackElement = trackImage.gameObject.AddComponent<LayoutElement>();
-            trackElement.preferredWidth = 22f;
-            trackElement.minWidth = 22f;
+            trackElement.preferredWidth = 24f;
+            trackElement.minWidth = 24f;
             trackElement.flexibleWidth = 0f;
 
             var slidingArea = CreateUIObject("SlidingArea", trackImage.rectTransform);
-            Stretch(slidingArea, 2f, 2f, 2f, 2f);
+            SettingsUiFactory.Stretch(slidingArea, 2f, 2f, 2f, 2f);
 
-            var handleImage = CreateImage("Handle", slidingArea, k_ScrollbarHandleColor);
+            var handleImage = CreateImage("Handle", slidingArea, SettingsUiFactory.ScrollHandleColor);
             handleImage.raycastTarget = true;
-            Stretch(handleImage.rectTransform, 0f, 0f, 0f, 0f);
+            SettingsUiFactory.Stretch(handleImage.rectTransform, 0f, 0f, 0f, 0f);
 
             var scrollbar = trackImage.gameObject.AddComponent<Scrollbar>();
             scrollbar.handleRect = handleImage.rectTransform;
@@ -771,14 +837,14 @@ namespace KomariAR.Settings
             var card = CreateSectionCard(parent, $"Section_{kind}");
             var (counterLabel, editButton, editLabel) = BuildSectionHeader(card, heading, () => HandleSectionEditToggleClicked(kind));
 
-            var valueLabel = CreateText("ValueText", card, k_EmptyPlaceholder, 19f, TextAlignmentOptions.TopLeft);
-            valueLabel.color = k_TextMutedColor;
+            var valueLabel = CreateText("ValueText", card, k_EmptyPlaceholder, 23f, TextAlignmentOptions.TopLeft);
+            valueLabel.color = SettingsUiFactory.TextMuted;
             valueLabel.textWrappingMode = TextWrappingModes.Normal;
             valueLabel.richText = false;
 
             var editPanelRect = CreateUIObject("EditPanel", card);
             var editPanelLayout = editPanelRect.gameObject.AddComponent<VerticalLayoutGroup>();
-            editPanelLayout.spacing = 6f;
+            editPanelLayout.spacing = 10f;
             editPanelLayout.childControlWidth = true;
             editPanelLayout.childControlHeight = true;
             editPanelLayout.childForceExpandWidth = true;
@@ -786,10 +852,10 @@ namespace KomariAR.Settings
 
             var buttonRow = CreateUIObject("VoiceButtonsRow", editPanelRect);
             var rowElement = buttonRow.gameObject.AddComponent<LayoutElement>();
-            rowElement.preferredHeight = 48f;
-            rowElement.minHeight = 48f;
+            rowElement.preferredHeight = k_ButtonHeight;
+            rowElement.minHeight = k_ButtonHeight;
             var rowLayout = buttonRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-            rowLayout.spacing = 10f;
+            rowLayout.spacing = 14f;
             rowLayout.childControlWidth = true;
             rowLayout.childControlHeight = true;
             rowLayout.childForceExpandWidth = true;
@@ -799,23 +865,23 @@ namespace KomariAR.Settings
                 "ReplaceVoiceButton",
                 buttonRow,
                 "話して置き換える",
-                18f,
-                k_PrimaryNormal,
-                k_PrimaryHighlighted,
-                k_PrimaryPressed);
+                22f,
+                SettingsUiFactory.AccentNormal,
+                SettingsUiFactory.AccentHighlighted,
+                SettingsUiFactory.AccentPressed);
             replaceButton.onClick.AddListener(() => HandleVoiceActionClicked(replaceAction));
 
             var (appendButton, appendLabel, appendImage) = CreateButton(
                 "AppendVoiceButton",
                 buttonRow,
                 "話して足す",
-                18f,
-                k_ButtonNormal,
-                k_ButtonHighlighted,
-                k_ButtonPressed);
+                22f,
+                SettingsUiFactory.ButtonNormal,
+                SettingsUiFactory.ButtonHighlighted,
+                SettingsUiFactory.ButtonPressed);
             appendButton.onClick.AddListener(() => HandleVoiceActionClicked(appendAction));
 
-            var reasonLabel = CreateText("VoiceReason", editPanelRect, string.Empty, 15f, TextAlignmentOptions.MidlineLeft);
+            var reasonLabel = CreateText("VoiceReason", editPanelRect, string.Empty, 20f, TextAlignmentOptions.MidlineLeft);
             reasonLabel.color = k_ReasonTextColor;
             reasonLabel.textWrappingMode = TextWrappingModes.Normal;
             reasonLabel.richText = false;
@@ -850,13 +916,14 @@ namespace KomariAR.Settings
             var card = CreateSectionCard(parent, $"Section_{kind}");
             var (counterLabel, editButton, editLabel) = BuildSectionHeader(card, heading, () => HandleSectionEditToggleClicked(kind));
 
-            var emptyLabel = CreateText("EmptyText", card, k_EmptyPlaceholder, 19f, TextAlignmentOptions.TopLeft);
-            emptyLabel.color = k_TextMutedColor;
+            var emptyLabel = CreateText("EmptyText", card, k_EmptyPlaceholder, 23f, TextAlignmentOptions.TopLeft);
+            emptyLabel.color = SettingsUiFactory.TextMuted;
             emptyLabel.richText = false;
 
             var rowsParent = CreateUIObject("ItemsContainer", card);
             var rowsLayout = rowsParent.gameObject.AddComponent<VerticalLayoutGroup>();
-            rowsLayout.spacing = 8f;
+            // 削除ボタン同士を十分離し、Poke での誤削除を防ぐ。
+            rowsLayout.spacing = 18f;
             rowsLayout.childControlWidth = true;
             rowsLayout.childControlHeight = true;
             rowsLayout.childForceExpandWidth = true;
@@ -864,7 +931,7 @@ namespace KomariAR.Settings
 
             var editPanelRect = CreateUIObject("EditPanel", card);
             var editPanelLayout = editPanelRect.gameObject.AddComponent<VerticalLayoutGroup>();
-            editPanelLayout.spacing = 6f;
+            editPanelLayout.spacing = 10f;
             editPanelLayout.childControlWidth = true;
             editPanelLayout.childControlHeight = true;
             editPanelLayout.childForceExpandWidth = true;
@@ -874,16 +941,16 @@ namespace KomariAR.Settings
                 "AddVoiceButton",
                 editPanelRect,
                 "話して追加",
-                18f,
-                k_PrimaryNormal,
-                k_PrimaryHighlighted,
-                k_PrimaryPressed);
+                22f,
+                SettingsUiFactory.AccentNormal,
+                SettingsUiFactory.AccentHighlighted,
+                SettingsUiFactory.AccentPressed);
             var addElement = addButton.gameObject.AddComponent<LayoutElement>();
-            addElement.preferredHeight = 48f;
-            addElement.minHeight = 48f;
+            addElement.preferredHeight = k_ButtonHeight;
+            addElement.minHeight = k_ButtonHeight;
             addButton.onClick.AddListener(() => HandleVoiceActionClicked(addAction));
 
-            var reasonLabel = CreateText("VoiceReason", editPanelRect, string.Empty, 15f, TextAlignmentOptions.MidlineLeft);
+            var reasonLabel = CreateText("VoiceReason", editPanelRect, string.Empty, 20f, TextAlignmentOptions.MidlineLeft);
             reasonLabel.color = k_ReasonTextColor;
             reasonLabel.textWrappingMode = TextWrappingModes.Normal;
             reasonLabel.richText = false;
@@ -916,34 +983,39 @@ namespace KomariAR.Settings
         {
             var rowRect = CreateUIObject($"Item_{index}", section.RowsParent);
             var rowLayout = rowRect.gameObject.AddComponent<HorizontalLayoutGroup>();
-            rowLayout.spacing = 8f;
+            rowLayout.spacing = 14f;
             rowLayout.childAlignment = TextAnchor.MiddleLeft;
             rowLayout.childControlWidth = true;
             rowLayout.childControlHeight = true;
             rowLayout.childForceExpandWidth = false;
             rowLayout.childForceExpandHeight = false;
 
-            var textLabel = CreateText("Text", rowRect, string.Empty, 19f, TextAlignmentOptions.MidlineLeft);
-            textLabel.color = k_TextPrimaryColor;
+            var textLabel = CreateText("Text", rowRect, string.Empty, 23f, TextAlignmentOptions.MidlineLeft);
+            textLabel.color = SettingsUiFactory.TextPrimary;
             textLabel.textWrappingMode = TextWrappingModes.Normal;
             textLabel.richText = false;
             var textElement = textLabel.gameObject.AddComponent<LayoutElement>();
             textElement.flexibleWidth = 1f;
-            textElement.minHeight = 38f;
+            textElement.minHeight = 44f;
 
-            var (deleteButton, _, _) = CreateButton(
+            var (deleteButton, deleteLabel, _) = CreateButton(
                 "DeleteButton",
                 rowRect,
-                "削除",
-                17f,
+                k_DeleteLabel,
+                20f,
                 k_DeleteNormal,
                 k_DeleteHighlighted,
                 k_DeletePressed);
+            deleteLabel.textWrappingMode = TextWrappingModes.Normal;
+            deleteLabel.enableAutoSizing = true;
+            deleteLabel.fontSizeMin = 16f;
+            deleteLabel.fontSizeMax = 22f;
+
             var deleteElement = deleteButton.gameObject.AddComponent<LayoutElement>();
-            deleteElement.preferredWidth = 88f;
-            deleteElement.minWidth = 84f;
-            deleteElement.preferredHeight = 42f;
-            deleteElement.minHeight = 42f;
+            deleteElement.preferredWidth = 188f;
+            deleteElement.minWidth = 180f;
+            deleteElement.preferredHeight = k_ButtonHeight;
+            deleteElement.minHeight = k_ButtonHeight;
             deleteElement.flexibleWidth = 0f;
 
             var capturedIndex = index;
@@ -957,15 +1029,16 @@ namespace KomariAR.Settings
                 Root = rowRect.gameObject,
                 TextLabel = textLabel,
                 DeleteButton = deleteButton,
+                DeleteButtonLabel = deleteLabel,
             };
         }
 
         RectTransform CreateSectionCard(RectTransform parent, string name)
         {
-            var cardImage = CreateImage(name, parent, k_CardBgColor);
+            var cardImage = CreateImage(name, parent, SettingsUiFactory.CardBackground);
             var layout = cardImage.gameObject.AddComponent<VerticalLayoutGroup>();
-            layout.padding = new RectOffset(14, 14, 10, 12);
-            layout.spacing = 8f;
+            layout.padding = new RectOffset(18, 18, 14, 16);
+            layout.spacing = 12f;
             layout.childControlWidth = true;
             layout.childControlHeight = true;
             layout.childForceExpandWidth = true;
@@ -980,27 +1053,27 @@ namespace KomariAR.Settings
         {
             var headerRect = CreateUIObject("Header", card);
             var headerElement = headerRect.gameObject.AddComponent<LayoutElement>();
-            headerElement.preferredHeight = 44f;
-            headerElement.minHeight = 44f;
+            headerElement.preferredHeight = k_ButtonHeight;
+            headerElement.minHeight = k_ButtonHeight;
 
             var headerLayout = headerRect.gameObject.AddComponent<HorizontalLayoutGroup>();
-            headerLayout.spacing = 10f;
+            headerLayout.spacing = 12f;
             headerLayout.childAlignment = TextAnchor.MiddleLeft;
             headerLayout.childControlWidth = true;
             headerLayout.childControlHeight = true;
             headerLayout.childForceExpandWidth = false;
             headerLayout.childForceExpandHeight = true;
 
-            var titleLabel = CreateText("Title", headerRect, heading, 21f, TextAlignmentOptions.MidlineLeft);
+            var titleLabel = CreateText("Title", headerRect, heading, 26f, TextAlignmentOptions.MidlineLeft);
             titleLabel.fontStyle = FontStyles.Bold;
             titleLabel.color = k_TextHeaderColor;
             var titleElement = titleLabel.gameObject.AddComponent<LayoutElement>();
             titleElement.flexibleWidth = 1f;
 
-            var counterLabel = CreateText("Counter", headerRect, string.Empty, 16f, TextAlignmentOptions.MidlineRight);
-            counterLabel.color = k_TextMutedColor;
+            var counterLabel = CreateText("Counter", headerRect, string.Empty, 20f, TextAlignmentOptions.MidlineRight);
+            counterLabel.color = SettingsUiFactory.TextMuted;
             var counterElement = counterLabel.gameObject.AddComponent<LayoutElement>();
-            counterElement.preferredWidth = 96f;
+            counterElement.preferredWidth = 112f;
             counterElement.flexibleWidth = 0f;
             counterLabel.gameObject.SetActive(false);
 
@@ -1008,13 +1081,15 @@ namespace KomariAR.Settings
                 "EditButton",
                 headerRect,
                 "編集",
-                18f,
-                k_ButtonNormal,
-                k_ButtonHighlighted,
-                k_ButtonPressed);
+                22f,
+                SettingsUiFactory.ButtonNormal,
+                SettingsUiFactory.ButtonHighlighted,
+                SettingsUiFactory.ButtonPressed);
             var editElement = editButton.gameObject.AddComponent<LayoutElement>();
-            editElement.preferredWidth = 104f;
-            editElement.minWidth = 96f;
+            editElement.preferredWidth = 132f;
+            editElement.minWidth = 120f;
+            editElement.preferredHeight = k_ButtonHeight;
+            editElement.minHeight = k_ButtonHeight;
             editElement.flexibleWidth = 0f;
             editButton.onClick.AddListener(() => onEditClicked());
 
@@ -1026,32 +1101,32 @@ namespace KomariAR.Settings
             var barRect = CreateUIObject("BottomBar", parent);
             m_BottomBar = barRect.gameObject;
             var barElement = m_BottomBar.AddComponent<LayoutElement>();
-            barElement.preferredHeight = 56f;
-            barElement.minHeight = 56f;
+            barElement.preferredHeight = k_ButtonHeight;
+            barElement.minHeight = k_ButtonHeight;
             barElement.flexibleHeight = 0f;
 
             var layout = m_BottomBar.AddComponent<HorizontalLayoutGroup>();
-            layout.spacing = 14f;
+            layout.spacing = 16f;
             layout.childControlWidth = true;
             layout.childControlHeight = true;
             layout.childForceExpandWidth = true;
             layout.childForceExpandHeight = true;
 
-            (m_RevertButton, _, _) = CreateButton(
+            (m_RevertButton, m_RevertButtonLabel, _) = CreateButton(
                 "RevertButton",
                 barRect,
                 "元に戻す",
-                20f,
-                k_ButtonNormal,
-                k_ButtonHighlighted,
-                k_ButtonPressed);
+                24f,
+                SettingsUiFactory.ButtonNormal,
+                SettingsUiFactory.ButtonHighlighted,
+                SettingsUiFactory.ButtonPressed);
             m_RevertButton.onClick.AddListener(HandleRevertClicked);
 
             (m_SaveButton, m_SaveButtonLabel, _) = CreateButton(
                 "SaveButton",
                 barRect,
                 "保存",
-                20f,
+                24f,
                 k_SaveNormal,
                 k_SaveHighlighted,
                 k_SavePressed);
@@ -1072,8 +1147,9 @@ namespace KomariAR.Settings
             RefreshTopBar();
             RefreshNoticeBanner();
 
-            var doc = GetDisplayedDocument();
-            var canOpenEditor = m_IsEditing || (m_Client != null && m_Client.IsConnected && m_LatestServerState != null);
+            var doc = m_EditState.GetDisplayedDocument();
+            var canOpenEditor = m_EditState.IsEditing ||
+                                (m_Client != null && m_Client.IsConnected && m_EditState.LatestServerState != null);
             var (voiceAvailable, voiceReason) = EvaluateVoiceAvailability();
 
             RefreshTextSection(m_PurposeView, doc.Purpose, VoiceActionKind.ReplacePurpose, VoiceActionKind.AppendPurpose, canOpenEditor, voiceAvailable, voiceReason);
@@ -1095,24 +1171,24 @@ namespace KomariAR.Settings
         {
             var isConnected = m_Client != null && m_Client.IsConnected;
             var hasFailed = m_Client != null && m_Client.HasConnectionFailed;
+            var latestState = m_EditState.LatestServerState;
 
-            m_StatusLabel.text = ContextMessages.FormatStatusLine(isConnected, hasFailed, m_LatestServerState);
+            m_StatusLabel.text = ContextMessages.FormatStatusLine(isConnected, hasFailed, latestState);
             m_StatusLabel.color = !isConnected && hasFailed ? k_StatusWarningColor : k_StatusNormalColor;
 
-            var isIntegrating = m_LatestServerState != null && m_LatestServerState.Integrating;
-            m_IntegrateButton.interactable = isConnected && !isIntegrating && !m_IsIntegratePending;
+            var isIntegrating = latestState != null && latestState.Integrating;
+            var canIntegrate = isConnected && !isIntegrating && !m_IsIntegratePending;
+            SetButtonInteractable(m_IntegrateButton, m_IntegrateButtonLabel, canIntegrate);
             m_IntegrateButtonLabel.text = isIntegrating || m_IsIntegratePending ? "整理中…" : "いますぐ整理";
         }
 
         void RefreshNoticeBanner()
         {
             var hasNotice = !string.IsNullOrEmpty(m_NoticeMessage);
-            m_NoticeBanner.SetActive(hasNotice);
-            if (!hasNotice)
-                return;
-
-            m_NoticeLabel.text = m_NoticeMessage;
-            m_NoticeBannerImage.color = m_NoticeIsWarning ? k_NoticeBgColor : k_NoticeInfoBgColor;
+            m_NoticeLabel.text = hasNotice ? m_NoticeMessage : string.Empty;
+            m_NoticeBannerImage.color = !hasNotice
+                ? k_NoticeEmptyBgColor
+                : (m_NoticeIsWarning ? k_NoticeWarningBgColor : k_NoticeInfoBgColor);
         }
 
         void RefreshTextSection(
@@ -1124,25 +1200,26 @@ namespace KomariAR.Settings
             bool voiceAvailable,
             string voiceReason)
         {
-            var isExpanded = m_IsEditing && m_ExpandedSection == view.Kind;
+            var isExpanded = m_EditState.IsEditing && m_ExpandedSection == view.Kind;
             var text = value ?? string.Empty;
             var isEmpty = text.Length == 0;
 
             view.ValueLabel.text = isEmpty ? k_EmptyPlaceholder : text;
-            view.ValueLabel.color = isEmpty ? k_TextMutedColor : k_TextPrimaryColor;
+            view.ValueLabel.color = isEmpty ? SettingsUiFactory.TextMuted : SettingsUiFactory.TextPrimary;
 
-            view.EditButton.interactable = canOpenEditor && !m_IsSaving;
+            SetButtonInteractable(view.EditButton, view.EditButtonLabel, canOpenEditor && !m_EditState.IsSaving);
             view.EditButtonLabel.text = isExpanded ? "閉じる" : "編集";
             view.CounterLabel.gameObject.SetActive(isExpanded);
             if (isExpanded)
-                view.CounterLabel.text = $"{text.Length}/{ContextMessages.MaxTextLength}";
+                view.CounterLabel.text = $"{ContextMessages.CountCodePoints(text)}/{ContextMessages.MaxTextLength}";
 
             view.EditPanel.SetActive(isExpanded);
             if (!isExpanded)
                 return;
 
-            ApplyVoiceButtonState(view.ReplaceButton, view.ReplaceLabel, view.ReplaceImage, "話して置き換える", replaceAction, voiceAvailable);
-            ApplyVoiceButtonState(view.AppendButton, view.AppendLabel, view.AppendImage, "話して足す", appendAction, voiceAvailable);
+            var canVoiceEdit = voiceAvailable && !m_EditState.IsSaving;
+            ApplyVoiceButtonState(view.ReplaceButton, view.ReplaceLabel, view.ReplaceImage, "話して置き換える", replaceAction, canVoiceEdit);
+            ApplyVoiceButtonState(view.AppendButton, view.AppendLabel, view.AppendImage, "話して足す", appendAction, canVoiceEdit);
 
             var showReason = !string.IsNullOrEmpty(voiceReason);
             view.ReasonLabel.gameObject.SetActive(showReason);
@@ -1158,10 +1235,10 @@ namespace KomariAR.Settings
             bool voiceAvailable,
             string voiceReason)
         {
-            var isExpanded = m_IsEditing && m_ExpandedSection == view.Kind;
+            var isExpanded = m_EditState.IsEditing && m_ExpandedSection == view.Kind;
             var count = items != null ? items.Count : 0;
 
-            view.EditButton.interactable = canOpenEditor && !m_IsSaving;
+            SetButtonInteractable(view.EditButton, view.EditButtonLabel, canOpenEditor && !m_EditState.IsSaving);
             view.EditButtonLabel.text = isExpanded ? "閉じる" : "編集";
             view.CounterLabel.gameObject.SetActive(isExpanded);
             if (isExpanded)
@@ -1172,6 +1249,7 @@ namespace KomariAR.Settings
             while (view.Rows.Count < count)
                 view.Rows.Add(CreateListItemRow(view, view.Rows.Count));
 
+            var now = Time.unscaledTime;
             for (var i = 0; i < view.Rows.Count; i++)
             {
                 var row = view.Rows[i];
@@ -1182,6 +1260,19 @@ namespace KomariAR.Settings
 
                 row.TextLabel.text = "・ " + (items[i] ?? string.Empty);
                 row.DeleteButton.gameObject.SetActive(isExpanded);
+                if (!isExpanded)
+                    continue;
+
+                var isArmed = m_PendingDeleteSection == view.Kind &&
+                              m_PendingDeleteIndex == i &&
+                              now < m_PendingDeleteUntilUnscaledTime;
+                row.DeleteButtonLabel.text = isArmed ? k_DeleteConfirmLabel : k_DeleteLabel;
+                SettingsUiFactory.ApplyButtonColors(
+                    row.DeleteButton,
+                    isArmed ? k_DeleteConfirmNormal : k_DeleteNormal,
+                    isArmed ? k_DeleteConfirmHighlighted : k_DeleteHighlighted,
+                    isArmed ? k_DeleteConfirmPressed : k_DeletePressed);
+                SetButtonInteractable(row.DeleteButton, row.DeleteButtonLabel, !m_EditState.IsSaving);
             }
 
             view.EditPanel.SetActive(isExpanded);
@@ -1189,7 +1280,8 @@ namespace KomariAR.Settings
                 return;
 
             var isFull = count >= ContextMessages.MaxListItems;
-            ApplyVoiceButtonState(view.AddButton, view.AddLabel, view.AddImage, "話して追加", addAction, voiceAvailable && !isFull);
+            var canAdd = voiceAvailable && !isFull && !m_EditState.IsSaving;
+            ApplyVoiceButtonState(view.AddButton, view.AddLabel, view.AddImage, "話して追加", addAction, canAdd);
 
             var reason = isFull ? $"一覧は最大 {ContextMessages.MaxListItems} 件までです" : voiceReason;
             var showReason = !string.IsNullOrEmpty(reason);
@@ -1200,25 +1292,22 @@ namespace KomariAR.Settings
 
         void RefreshBottomBar()
         {
-            m_BottomBar.SetActive(m_IsEditing);
-            if (!m_IsEditing)
+            m_BottomBar.SetActive(m_EditState.IsEditing);
+            if (!m_EditState.IsEditing)
                 return;
 
             var isConnected = m_Client != null && m_Client.IsConnected;
-            m_SaveButton.interactable = isConnected && !m_IsSaving;
-            m_SaveButtonLabel.text = m_IsSaving ? "保存中…" : "保存";
-            m_RevertButton.interactable = !m_IsSaving;
-        }
+            var isVoiceBusy = IsVoiceBusy;
+            var canSave = m_EditState.CanStartSave(isConnected, isVoiceBusy);
+            SetButtonInteractable(m_SaveButton, m_SaveButtonLabel, canSave);
+            if (m_EditState.IsSaving)
+                m_SaveButtonLabel.text = "保存中…";
+            else if (isVoiceBusy)
+                m_SaveButtonLabel.text = "認識完了待ち…";
+            else
+                m_SaveButtonLabel.text = "保存";
 
-        ContextDocument GetDisplayedDocument()
-        {
-            if (m_IsEditing && m_Draft != null)
-                return m_Draft;
-
-            if (m_LatestServerState != null && m_LatestServerState.Context != null)
-                return m_LatestServerState.Context;
-
-            return new ContextDocument();
+            SetButtonInteractable(m_RevertButton, m_RevertButtonLabel, !m_EditState.IsSaving && !isVoiceBusy);
         }
 
         (bool available, string reason) EvaluateVoiceAvailability()
@@ -1251,7 +1340,7 @@ namespace KomariAR.Settings
 
             if (isThisAction && voiceState == VoiceInput.State.Listening)
             {
-                button.interactable = true;
+                SetButtonInteractable(button, label, true);
                 label.text = "聞き取り中…（押して終了）";
                 background.color = k_VoiceListeningTint;
                 return;
@@ -1259,16 +1348,25 @@ namespace KomariAR.Settings
 
             if (isThisAction && voiceState == VoiceInput.State.Recognizing)
             {
-                button.interactable = false;
+                SetButtonInteractable(button, label, false);
                 label.text = "認識中…";
                 background.color = k_VoiceRecognizingTint;
                 return;
             }
 
             var anotherActionBusy = m_ActiveVoiceAction != VoiceActionKind.None && !isThisAction;
-            button.interactable = canStart && !anotherActionBusy && voiceState == VoiceInput.State.Idle;
+            var interactable = canStart && !anotherActionBusy && !m_VoiceAwaitingStart && voiceState == VoiceInput.State.Idle;
+            SetButtonInteractable(button, label, interactable);
             label.text = idleLabel;
             background.color = Color.white;
+        }
+
+        static void SetButtonInteractable(Button button, TMP_Text label, bool interactable)
+        {
+            if (button != null)
+                button.interactable = interactable;
+            if (label != null)
+                label.color = interactable ? SettingsUiFactory.TextPrimary : k_TextDisabledColor;
         }
 
         // ------------------------------------------------------------------
@@ -1306,7 +1404,7 @@ namespace KomariAR.Settings
             label.text = text;
             label.fontSize = fontSize;
             label.alignment = alignment;
-            label.color = k_TextPrimaryColor;
+            label.color = SettingsUiFactory.TextPrimary;
             label.raycastTarget = false;
             if (m_Font != null)
                 label.font = m_Font;
@@ -1328,35 +1426,18 @@ namespace KomariAR.Settings
             var button = image.gameObject.AddComponent<Button>();
             button.targetGraphic = image;
             button.transition = Selectable.Transition.ColorTint;
-            var colors = button.colors;
-            colors.normalColor = normal;
-            colors.highlightedColor = highlighted;
-            colors.pressedColor = pressed;
-            colors.selectedColor = normal;
-            colors.disabledColor = new Color(normal.r, normal.g, normal.b, 0.35f);
-            colors.colorMultiplier = 1f;
-            colors.fadeDuration = 0.05f;
-            button.colors = colors;
+            SettingsUiFactory.ApplyButtonColors(button, normal, highlighted, pressed);
 
             var navigation = button.navigation;
             navigation.mode = Navigation.Mode.None;
             button.navigation = navigation;
 
             var label = CreateText("Label", image.transform, text, fontSize, TextAlignmentOptions.Center);
-            Stretch(label.rectTransform, 8f, 8f, 2f, 2f);
+            SettingsUiFactory.Stretch(label.rectTransform, 10f, 10f, 4f, 4f);
             label.fontStyle = FontStyles.Bold;
             label.textWrappingMode = TextWrappingModes.NoWrap;
             label.overflowMode = TextOverflowModes.Ellipsis;
             return (button, label, image);
-        }
-
-        static void Stretch(RectTransform rect, float left, float right, float top, float bottom)
-        {
-            rect.anchorMin = Vector2.zero;
-            rect.anchorMax = Vector2.one;
-            rect.pivot = new Vector2(0.5f, 0.5f);
-            rect.offsetMin = new Vector2(left, bottom);
-            rect.offsetMax = new Vector2(-right, -top);
         }
     }
 }
