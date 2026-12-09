@@ -1,6 +1,8 @@
 using System.Collections;
 using Inspire.Consult;
 using Inspire.Consult.Core;
+using Inspire.Consult.UI;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit;
@@ -66,17 +68,42 @@ namespace KomariAR
         [Tooltip("頭の位置が取れるまで待つ最大時間 [秒]")]
         [SerializeField, Min(0f)] float m_TrackingWaitTimeout = 3f;
 
+        [Header("デバッグ表示")]
+        [Tooltip("ON にすると PC ゲートウェイへ debug: true を送り、相談の窓にデバッグ欄と「デバッグ」ボタンを出す。")]
+        [SerializeField] bool m_EnableDebugPanel = true;
+
         [Header("Editor 確認用")]
         [SerializeField] bool m_ShowEditorDebugOverlay = true;
+
+        // ActiveArea（高さ 340px）内で Footer（68px）と MainText（0.68..0.99）の間に収める範囲
+        const float k_DebugAreaAnchorMinY = 0.21f;
+        const float k_DebugAreaAnchorMaxY = 0.66f;
+        const float k_DebugAreaHorizontalInsetPx = 4f;
+        const float k_DebugTextHorizontalPaddingPx = 10f;
+        const float k_DebugTextVerticalPaddingPx = 6f;
+
+        // TitleBar 右側：FaceUserButton（右端 12px + 幅 190px）の左隣に 12px 空けて配置
+        const float k_DebugToggleRightOffsetPx = 214f;
+        const float k_DebugToggleWidthPx = 132f;
+        const float k_DebugToggleHeightPx = 52f;
+        const float k_TitleRightMarginWithDebugPx = 360f;
+
+        static readonly Color k_DebugAreaBackgroundColor = new Color(0.05f, 0.07f, 0.11f, 0.92f);
+        static readonly Color k_DebugTextColor = new Color(0.84f, 0.90f, 0.98f, 1f);
+        static readonly Color k_DebugButtonNormal = new Color(0.18f, 0.48f, 0.72f, 1f);
+        static readonly Color k_DebugButtonHighlighted = new Color(0.28f, 0.58f, 0.84f, 1f);
+        static readonly Color k_DebugButtonPressed = new Color(0.12f, 0.36f, 0.56f, 1f);
 
         readonly ConsultConsentGate m_ConsentGate = new ConsultConsentGate();
         ConsultMicArbiter m_Arbiter;
         IVoiceInputControl m_CustomVoiceControl;
         bool m_UserMovedWindow;
+        bool m_DebugUiBuilt;
 
         public ConsultController controller => m_Controller;
         public ConsultConsentGate consentGate => m_ConsentGate;
         public bool isBlockingVoiceInput => m_Arbiter != null && m_Arbiter.isBlockingVoiceInput;
+        public bool enableDebugPanel => m_EnableDebugPanel;
 
         public void BindReferences(
             ConsultController controllerRef,
@@ -118,6 +145,12 @@ namespace KomariAR
             m_ShowEditorDebugOverlay = show;
         }
 
+        public void SetEnableDebugPanel(bool enabled)
+        {
+            m_EnableDebugPanel = enabled;
+            ApplyDebugConfiguration();
+        }
+
         /// <summary>撮影・プレビュー用に同意エリアの表示状態とチェック状態を明示反映する。</summary>
         public void ApplyConsentPreview(bool visible, bool micChecked, bool sendToPcChecked)
         {
@@ -146,6 +179,7 @@ namespace KomariAR
 
             m_Arbiter = new ConsultMicArbiter(ResolveVoiceControl());
             ResetConsentUi();
+            ApplyDebugConfiguration();
         }
 
         void OnEnable()
@@ -311,6 +345,239 @@ namespace KomariAR
         {
             if (m_ConsentConfirmButton != null)
                 m_ConsentConfirmButton.interactable = m_ConsentGate.canProceed;
+        }
+
+        void ApplyDebugConfiguration()
+        {
+            if (m_EnableDebugPanel)
+                EnsureDebugUi();
+
+            if (m_Controller != null)
+                m_Controller.SetDebugEnabled(m_EnableDebugPanel);
+            else
+            {
+                var panelView = GetComponent<ConsultPanelView>();
+                if (panelView != null)
+                    panelView.SetDebugFeatureEnabled(m_EnableDebugPanel);
+            }
+        }
+
+        void EnsureDebugUi()
+        {
+            if (m_DebugUiBuilt)
+                return;
+
+            var panelView = GetComponent<ConsultPanelView>();
+            if (panelView == null)
+                return;
+
+            var panelRoot = panelView.PanelRootObject;
+            var activeRect = panelRoot != null ? panelRoot.transform as RectTransform : null;
+            if (activeRect == null)
+                return;
+
+            var font = ResolveUiFont(panelView);
+            var roundedSprite = ResolveRoundedSprite();
+            var uiLayer = activeRect.gameObject.layer;
+
+            var (debugArea, debugText) = CreateDebugArea(activeRect, roundedSprite, font, uiLayer);
+            var (toggleButton, toggleLabel) = CreateDebugToggleButton(activeRect, roundedSprite, font, uiLayer);
+
+            panelView.BindDebugReferences(debugArea, debugText, toggleButton, toggleLabel);
+            m_DebugUiBuilt = true;
+        }
+
+        TMP_FontAsset ResolveUiFont(ConsultPanelView panelView)
+        {
+            if (panelView.MainTextComponent != null && panelView.MainTextComponent.font != null)
+                return panelView.MainTextComponent.font;
+
+            var anyText = GetComponentInChildren<TMP_Text>(true);
+            return anyText != null ? anyText.font : null;
+        }
+
+        Sprite ResolveRoundedSprite()
+        {
+            var faceButton = FindDescendantByName(transform, "FaceUserButton");
+            if (faceButton != null)
+            {
+                var faceImage = faceButton.GetComponent<Image>();
+                if (faceImage != null && faceImage.sprite != null)
+                    return faceImage.sprite;
+            }
+
+            if (m_ConsentConfirmButton != null && m_ConsentConfirmButton.targetGraphic is Image consentImage && consentImage.sprite != null)
+                return consentImage.sprite;
+
+            return null;
+        }
+
+        static (GameObject debugArea, TMP_Text debugText) CreateDebugArea(
+            RectTransform activeRect,
+            Sprite roundedSprite,
+            TMP_FontAsset font,
+            int uiLayer)
+        {
+            var areaGo = new GameObject("DebugArea", typeof(RectTransform));
+            areaGo.layer = uiLayer;
+            areaGo.transform.SetParent(activeRect, false);
+
+            var areaRect = (RectTransform)areaGo.transform;
+            areaRect.anchorMin = new Vector2(0f, k_DebugAreaAnchorMinY);
+            areaRect.anchorMax = new Vector2(1f, k_DebugAreaAnchorMaxY);
+            areaRect.pivot = new Vector2(0.5f, 0.5f);
+            areaRect.offsetMin = new Vector2(k_DebugAreaHorizontalInsetPx, 0f);
+            areaRect.offsetMax = new Vector2(-k_DebugAreaHorizontalInsetPx, 0f);
+
+            var background = areaGo.AddComponent<Image>();
+            background.sprite = roundedSprite;
+            background.type = roundedSprite != null ? Image.Type.Sliced : Image.Type.Simple;
+            background.color = k_DebugAreaBackgroundColor;
+            background.raycastTarget = false;
+
+            var textGo = new GameObject("DebugText", typeof(RectTransform));
+            textGo.layer = uiLayer;
+            textGo.transform.SetParent(areaRect, false);
+
+            var textRect = (RectTransform)textGo.transform;
+            textRect.anchorMin = Vector2.zero;
+            textRect.anchorMax = Vector2.one;
+            textRect.pivot = new Vector2(0.5f, 0.5f);
+            textRect.offsetMin = new Vector2(k_DebugTextHorizontalPaddingPx, k_DebugTextVerticalPaddingPx);
+            textRect.offsetMax = new Vector2(-k_DebugTextHorizontalPaddingPx, -k_DebugTextVerticalPaddingPx);
+
+            var debugText = textGo.AddComponent<TextMeshProUGUI>();
+            debugText.text = string.Empty;
+            debugText.fontSize = 14f;
+            debugText.enableAutoSizing = true;
+            debugText.fontSizeMin = 10f;
+            debugText.fontSizeMax = 15f;
+            debugText.alignment = TextAlignmentOptions.TopLeft;
+            debugText.color = k_DebugTextColor;
+            debugText.textWrappingMode = TextWrappingModes.Normal;
+            debugText.overflowMode = TextOverflowModes.Ellipsis;
+            debugText.richText = false;
+            debugText.raycastTarget = false;
+            if (font != null)
+                debugText.font = font;
+
+            areaGo.SetActive(false);
+            return (areaGo, debugText);
+        }
+
+        (Button button, TMP_Text label) CreateDebugToggleButton(
+            RectTransform activeRect,
+            Sprite roundedSprite,
+            TMP_FontAsset font,
+            int uiLayer)
+        {
+            var titleBar = FindDescendantByName(transform, "TitleBar") as RectTransform;
+            RectTransform parentRect;
+            Vector2 anchorMin;
+            Vector2 anchorMax;
+            Vector2 pivot;
+            Vector2 size;
+            Vector2 anchoredPosition;
+
+            if (titleBar != null)
+            {
+                ExpandTitleRightMarginForDebugButton(titleBar);
+                parentRect = titleBar;
+                anchorMin = new Vector2(1f, 0.5f);
+                anchorMax = new Vector2(1f, 0.5f);
+                pivot = new Vector2(1f, 0.5f);
+                size = new Vector2(k_DebugToggleWidthPx, k_DebugToggleHeightPx);
+                anchoredPosition = new Vector2(-k_DebugToggleRightOffsetPx, 0f);
+            }
+            else
+            {
+                parentRect = activeRect;
+                anchorMin = new Vector2(1f, 1f);
+                anchorMax = new Vector2(1f, 1f);
+                pivot = new Vector2(1f, 1f);
+                size = new Vector2(124f, 44f);
+                anchoredPosition = new Vector2(-4f, -4f);
+            }
+
+            var buttonGo = new GameObject("DebugToggleButton", typeof(RectTransform));
+            buttonGo.layer = uiLayer;
+            buttonGo.transform.SetParent(parentRect, false);
+
+            var buttonRect = (RectTransform)buttonGo.transform;
+            buttonRect.anchorMin = anchorMin;
+            buttonRect.anchorMax = anchorMax;
+            buttonRect.pivot = pivot;
+            buttonRect.sizeDelta = size;
+            buttonRect.anchoredPosition = anchoredPosition;
+
+            var image = buttonGo.AddComponent<Image>();
+            image.sprite = roundedSprite;
+            image.type = roundedSprite != null ? Image.Type.Sliced : Image.Type.Simple;
+            image.color = Color.white;
+            image.raycastTarget = true;
+
+            var button = buttonGo.AddComponent<Button>();
+            button.targetGraphic = image;
+            button.transition = Selectable.Transition.ColorTint;
+            var colors = button.colors;
+            colors.normalColor = k_DebugButtonNormal;
+            colors.highlightedColor = k_DebugButtonHighlighted;
+            colors.pressedColor = k_DebugButtonPressed;
+            colors.selectedColor = k_DebugButtonNormal;
+            colors.disabledColor = new Color(k_DebugButtonNormal.r, k_DebugButtonNormal.g, k_DebugButtonNormal.b, 0.35f);
+            colors.colorMultiplier = 1f;
+            colors.fadeDuration = 0.05f;
+            button.colors = colors;
+
+            var navigation = button.navigation;
+            navigation.mode = Navigation.Mode.None;
+            button.navigation = navigation;
+
+            var labelGo = new GameObject("Label", typeof(RectTransform));
+            labelGo.layer = uiLayer;
+            labelGo.transform.SetParent(buttonRect, false);
+
+            var labelRect = (RectTransform)labelGo.transform;
+            labelRect.anchorMin = Vector2.zero;
+            labelRect.anchorMax = Vector2.one;
+            labelRect.pivot = new Vector2(0.5f, 0.5f);
+            labelRect.offsetMin = new Vector2(6f, 0f);
+            labelRect.offsetMax = new Vector2(-6f, 0f);
+
+            var label = labelGo.AddComponent<TextMeshProUGUI>();
+            label.text = "デバッグ";
+            label.fontSize = 20f;
+            label.alignment = TextAlignmentOptions.Center;
+            label.color = Color.white;
+            label.fontStyle = FontStyles.Bold;
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            label.raycastTarget = false;
+            if (font != null)
+                label.font = font;
+
+            buttonGo.SetActive(false);
+            return (button, label);
+        }
+
+        static void ExpandTitleRightMarginForDebugButton(RectTransform titleBar)
+        {
+            var titleTransform = FindDescendantByName(titleBar, "Title") as RectTransform;
+            if (titleTransform != null && titleTransform.offsetMax.x > -k_TitleRightMarginWithDebugPx)
+                titleTransform.offsetMax = new Vector2(-k_TitleRightMarginWithDebugPx, titleTransform.offsetMax.y);
+        }
+
+        static Transform FindDescendantByName(Transform root, string targetName)
+        {
+            if (root == null)
+                return null;
+
+            foreach (var child in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (child != null && child.name == targetName)
+                    return child;
+            }
+
+            return null;
         }
 
 #if UNITY_EDITOR
