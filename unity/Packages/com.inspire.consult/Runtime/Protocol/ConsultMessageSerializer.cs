@@ -160,6 +160,9 @@ namespace Inspire.Consult.Protocol
                     case ConsultMessageTypes.Debug:
                         message = DeserializeDebug(json);
                         return true;
+                    case ConsultMessageTypes.Heard:
+                        message = JsonUtility.FromJson<HeardMessage>(json);
+                        return true;
                     case ConsultMessageTypes.Error:
                         message = JsonUtility.FromJson<ErrorMessage>(json);
                         return true;

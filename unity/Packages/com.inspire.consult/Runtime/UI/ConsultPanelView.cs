@@ -119,6 +119,11 @@ namespace Inspire.Consult.UI
                 _consentButton.gameObject.SetActive(viewModel.IsConsentPromptVisible);
             }
 
+            if (!viewModel.IsPanelVisible)
+            {
+                _latestDebugSnapshot = ConsultDebugSnapshot.Empty;
+            }
+
             RefreshDebugPresentation();
         }
 
@@ -143,10 +148,7 @@ namespace Inspire.Consult.UI
         public void ApplyDebugSnapshot(ConsultDebugSnapshot snapshot)
         {
             _latestDebugSnapshot = snapshot ?? ConsultDebugSnapshot.Empty;
-            if (_debugText != null)
-            {
-                _debugText.text = _latestDebugSnapshot.FormatDisplayText();
-            }
+            RefreshDebugText(ShouldShowDebugArea());
         }
 
         public void SetFontAsset(TMP_FontAsset font)
@@ -266,7 +268,7 @@ namespace Inspire.Consult.UI
 
         private void RefreshDebugPresentation()
         {
-            var canShowDebugControls = _isDebugFeatureEnabled && _isPanelVisible && !_isConsentPromptVisible;
+            var canShowDebugControls = CanShowDebugControls();
             var showDebugArea = canShowDebugControls && _isDebugUserVisible;
 
             if (_debugToggleButton != null)
@@ -280,12 +282,33 @@ namespace Inspire.Consult.UI
                 _debugArea.SetActive(showDebugArea);
             }
 
-            if (_debugText != null && showDebugArea)
+            RefreshDebugText(showDebugArea);
+            UpdateMainTextLayout(showDebugArea);
+        }
+
+        private bool CanShowDebugControls()
+        {
+            return _debugArea != null &&
+                   _isDebugFeatureEnabled &&
+                   _isPanelVisible &&
+                   !_isConsentPromptVisible;
+        }
+
+        private bool ShouldShowDebugArea()
+        {
+            return CanShowDebugControls() && _isDebugUserVisible;
+        }
+
+        private void RefreshDebugText(bool showDebugArea)
+        {
+            if (_debugText == null)
             {
-                _debugText.text = _latestDebugSnapshot.FormatDisplayText();
+                return;
             }
 
-            UpdateMainTextLayout(showDebugArea);
+            _debugText.text = showDebugArea
+                ? _latestDebugSnapshot.FormatDisplayText()
+                : string.Empty;
         }
 
         private void UpdateMainTextLayout(bool compactForDebug)

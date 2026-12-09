@@ -4,7 +4,10 @@ using System.Linq;
 using Inspire.Consult.Core;
 using Inspire.Consult.Inference;
 using Inspire.Consult.Protocol;
+using Inspire.Consult.UI;
 using NUnit.Framework;
+using TMPro;
+using UnityEngine;
 
 namespace Inspire.Consult.Tests.Editor
 {
@@ -801,6 +804,141 @@ namespace Inspire.Consult.Tests.Editor
             Assert.That(display, Does.Contain("出力：「生の返事」"));
             Assert.That(display, Does.Contain("判定：定型文（too_long）"));
             Assert.That(display, Does.Contain("時間：認識 390 ms／生成 512 ms／合計 1425 ms"));
+        }
+
+        [Test]
+        public void SessionEnd_ClearsLatestDebugSnapshotAndPanelDebugText()
+        {
+            var panelGo = new GameObject("TestConsultPanelForDebugClear");
+            try
+            {
+                var panelRoot = new GameObject("PanelRoot");
+                panelRoot.transform.SetParent(panelGo.transform, false);
+                var debugArea = new GameObject("DebugArea");
+                debugArea.transform.SetParent(panelRoot.transform, false);
+                var debugText = new GameObject("DebugText").AddComponent<TextMeshProUGUI>();
+                debugText.transform.SetParent(debugArea.transform, false);
+
+                var panelView = panelGo.AddComponent<ConsultPanelView>();
+                panelView.BindReferences(null, panelRoot, null, null, null, null, null, null);
+                panelView.BindDebugReferences(debugArea, debugText, null, null);
+                panelView.SetDebugFeatureEnabled(true);
+
+                _sm.OnViewChanged += panelView.ApplyViewModel;
+                _sm.OnDebugSnapshotChanged += panelView.ApplyDebugSnapshot;
+                try
+                {
+                    _config.DebugEnabled = true;
+                    StartAndReachListening();
+
+                    _inference.RaiseUtteranceFinal("u1", 0, 400, _clock.NowMs);
+                    var tr = _inference.SentMessages.OfType<TranscribeMessage>().Single();
+                    _inference.RaiseTranscript(tr.job_id, 1, "秘密の相談内容", ConsultIntents.Continue, _clock.NowMs);
+                    var gen = _inference.SentMessages.OfType<GenerateMessage>().Single();
+                    _inference.RaiseReply(gen.job_id, 1, "返信です", fallback: false, _clock.NowMs);
+                    _inference.RaiseDebug(new DebugMessage
+                    {
+                        job_id = gen.job_id,
+                        turn_id = 1,
+                        input = new[] { new DebugInputEntry { role = ConsultRoles.User, content = "秘密の入力" } },
+                        raw_output = "秘密の出力",
+                        finish_reason = "stop",
+                        verdict = ConsultDebugVerdicts.Accepted,
+                        reason = null,
+                        llm_ms = 120.0
+                    }, _clock.NowMs);
+                    _displayTracker.CompleteAll();
+
+                    Assert.That(_sm.LatestDebugSnapshot.HasTurn, Is.True);
+                    Assert.That(panelView.CurrentDebugText, Does.Contain("秘密の相談内容"));
+                    Assert.That(panelView.CurrentDebugText, Does.Contain("秘密の出力"));
+
+                    // 閉じる操作でスナップショットとパネルのデバッグ欄の文が空になる
+                    _sm.CloseConsult();
+                    Assert.That(_sm.LatestDebugSnapshot.HasTurn, Is.False);
+                    Assert.That(_sm.LatestDebugSnapshot.TranscriptText, Is.Empty);
+                    Assert.That(_sm.LatestDebugSnapshot.InputEntries, Is.Empty);
+                    Assert.That(_sm.LatestDebugSnapshot.RawOutput, Is.Empty);
+                    Assert.That(panelView.CurrentDebugText, Is.Empty);
+
+                    // 終了判定（end）でも同様にスナップショットとデバッグ欄の文が空になる
+                    StartAndReachListening();
+                    _inference.RaiseUtteranceFinal("u2", 0, 300, _clock.NowMs);
+                    var trEnd = _inference.SentMessages.OfType<TranscribeMessage>().Last();
+                    _inference.RaiseTranscript(trEnd.job_id, 1, "解決しました", ConsultIntents.End, _clock.NowMs);
+                    _displayTracker.CompleteAll();
+
+                    Assert.That(_sm.State, Is.EqualTo(ConsultState.Idle));
+                    Assert.That(_sm.LatestDebugSnapshot.HasTurn, Is.False);
+                    Assert.That(_sm.LatestDebugSnapshot.TranscriptText, Is.Empty);
+                    Assert.That(panelView.CurrentDebugText, Is.Empty);
+                }
+                finally
+                {
+                    _sm.OnViewChanged -= panelView.ApplyViewModel;
+                    _sm.OnDebugSnapshotChanged -= panelView.ApplyDebugSnapshot;
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(panelGo);
+            }
+        }
+
+        [Test]
+        public void GenerateDeadlineExceeded_IgnoresLateDebugFrameForDiscardedJob()
+        {
+            _config.DebugEnabled = true;
+            StartAndReachListening();
+
+            _inference.RaiseUtteranceFinal("u1", 0, 400, _clock.NowMs);
+            var transcribe = _inference.SentMessages.OfType<TranscribeMessage>().Single();
+            _inference.RaiseTranscript(transcribe.job_id, 1, "締め切り超過の確認", ConsultIntents.Continue, _clock.NowMs);
+            var generate = _inference.SentMessages.OfType<GenerateMessage>().Single();
+            var snapshotBeforeDeadline = _sm.LatestDebugSnapshot;
+            var displayBeforeDeadline = snapshotBeforeDeadline.FormatDisplayText();
+
+            var generateDeadlineWithGraceMs = _config.GenerateDeadlineMs + ConsultConfig.ClientDeadlineGraceMs;
+            _clock.Advance(generateDeadlineWithGraceMs);
+            _sm.Tick();
+            Assert.That(_sm.State, Is.EqualTo(ConsultState.Listening));
+            Assert.That(_sm.GetViewModel().MainText, Is.EqualTo(ConsultTexts.TimeoutOrErrorRetry));
+            Assert.That(_inference.SentMessages.OfType<CancelMessage>().Last().job_id, Is.EqualTo(generate.job_id));
+
+            var debugChangedCount = 0;
+            _sm.OnDebugSnapshotChanged += _ => debugChangedCount++;
+
+            _inference.RaiseDebug(new DebugMessage
+            {
+                job_id = generate.job_id,
+                turn_id = generate.turn_id,
+                input = new[] { new DebugInputEntry { role = ConsultRoles.User, content = "締め切り超過の確認" } },
+                raw_output = "遅れて届いた返事",
+                finish_reason = "stop",
+                verdict = ConsultDebugVerdicts.Accepted,
+                reason = null,
+                llm_ms = 5600.0
+            }, _clock.NowMs);
+
+            _inference.RaiseDebug(new DebugMessage
+            {
+                job_id = string.Empty,
+                turn_id = generate.turn_id,
+                input = new[] { new DebugInputEntry { role = ConsultRoles.User, content = "締め切り超過の確認" } },
+                raw_output = "遅れて届いた返事（job_idなし）",
+                finish_reason = "stop",
+                verdict = ConsultDebugVerdicts.Accepted,
+                reason = null,
+                llm_ms = 5600.0
+            }, _clock.NowMs);
+
+            var displayAfterLateDebug = _sm.LatestDebugSnapshot.FormatDisplayText();
+            Assert.That(debugChangedCount, Is.EqualTo(0));
+            Assert.That(_sm.LatestDebugSnapshot, Is.SameAs(snapshotBeforeDeadline));
+            Assert.That(_sm.LatestDebugSnapshot.HasRawOutput, Is.False);
+            Assert.That(_sm.LatestDebugSnapshot.Verdict, Is.Empty);
+            Assert.That(displayAfterLateDebug, Is.EqualTo(displayBeforeDeadline));
+            Assert.That(displayAfterLateDebug, Does.Not.Contain("採用"));
         }
 
         private void StartAndReachListening()

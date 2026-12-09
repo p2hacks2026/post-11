@@ -244,13 +244,13 @@ namespace Inspire.Consult.Core
         private void BeginSession()
         {
             ClearTransientState();
+            ClearDebugSnapshot();
             _history.Clear();
 
             SessionId = _sessionIdFactory();
             CurrentTurnId = 1;
             _jobSequence = 0;
             _lastRttMs = 0;
-            UpdateDebugSnapshot(ConsultDebugSnapshot.Empty);
 
             State = ConsultState.Greeting;
             _mainText = ConsultTexts.Greeting;
@@ -407,6 +407,7 @@ namespace Inspire.Consult.Core
             OnStopAudioCaptureRequested?.Invoke();
             _inference.BeginClosing();
             ClearTransientState();
+            ClearDebugSnapshot();
             _history.Clear();
             SessionId = string.Empty;
             CurrentTurnId = 0;
@@ -445,10 +446,6 @@ namespace Inspire.Consult.Core
                     replyTimings: null,
                     rttMs: rtt,
                     receivedToDisplayedMs: elapsedMs);
-                if (_latestDebugSnapshot.HasTurn && _latestDebugSnapshot.TurnId == turnId)
-                {
-                    UpdateDebugSnapshot(_latestDebugSnapshot.WithTotalMs(metrics.TotalMs));
-                }
 
                 OnTurnMetricsRecorded?.Invoke(metrics);
 
@@ -667,6 +664,8 @@ namespace Inspire.Consult.Core
             _pendingUtteranceIds.Clear();
             _currentTurnUtteranceText = null;
             _lastTranscriptTimings = null;
+            _lastGenerateJobId = string.Empty;
+            _lastGenerateTurnId = 0;
             CurrentTurnId++;
 
             if (mainTextOverride != null)
@@ -723,6 +722,7 @@ namespace Inspire.Consult.Core
         {
             OnStopAudioCaptureRequested?.Invoke();
             ClearTransientState();
+            ClearDebugSnapshot();
             _history.Clear();
 
             if (sendByeIfConnected)
@@ -810,6 +810,11 @@ namespace Inspire.Consult.Core
             _nextPingAtMs = null;
             _lastGenerateJobId = string.Empty;
             _lastGenerateTurnId = 0;
+        }
+
+        private void ClearDebugSnapshot()
+        {
+            UpdateDebugSnapshot(ConsultDebugSnapshot.Empty);
         }
 
         private void UpdateDebugSnapshot(ConsultDebugSnapshot snapshot)
