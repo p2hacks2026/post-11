@@ -245,16 +245,18 @@ namespace KomariAR.Tests.Editor
             Assert.That(edit.BeginEdit(isConnected: true), Is.True);
 
             // 未変更のまま新しい state が来たら、下書きと版を最新へ張り替える。
-            var warning1 = edit.OnStateReceived(CreateState(2, "版2"));
+            var warning1 = edit.OnStateReceived(CreateState(2, "版2"), out var draftReplaced1);
             Assert.That(warning1, Is.Null);
+            Assert.That(draftReplaced1, Is.True);
             Assert.That(edit.BaseRevision, Is.EqualTo(2));
             Assert.That(edit.Draft.Purpose, Is.EqualTo("版2"));
 
             // 変更後に PC が更新されたら、下書きを残して警告を出し、版を最新へ進める。
             edit.Draft.Purpose = "自分の編集";
             edit.MarkDraftChanged();
-            var warning2 = edit.OnStateReceived(CreateState(3, "版3"));
+            var warning2 = edit.OnStateReceived(CreateState(3, "版3"), out var draftReplaced2);
             Assert.That(warning2, Is.EqualTo(ContextEditState.ServerUpdatedNotice));
+            Assert.That(draftReplaced2, Is.False);
             Assert.That(edit.BaseRevision, Is.EqualTo(3));
             Assert.That(edit.Draft.Purpose, Is.EqualTo("自分の編集"));
 
@@ -296,6 +298,26 @@ namespace KomariAR.Tests.Editor
             Assert.That(edit.CanApplyVoiceResult(tokenBeforeHide), Is.False);
             Assert.That(edit.OnTabShown(), Is.EqualTo(ContextEditState.DraftResumedNotice));
             Assert.That(edit.GetDisplayedDocument().Purpose, Is.EqualTo("下書き"));
+        }
+
+        [Test]
+        public void EditState_SavedClampsDisplayedDocument_AndSectionSwitchInvalidatesPendingVoice()
+        {
+            var edit = new ContextEditState();
+            edit.OnStateReceived(CreateState(1, "初期"));
+            Assert.That(edit.BeginEdit(isConnected: true), Is.True);
+
+            var tokenBeforeSwitch = edit.SessionToken;
+            edit.InvalidatePendingVoiceResults();
+            Assert.That(edit.CanApplyVoiceResult(tokenBeforeSwitch), Is.False);
+
+            edit.Draft.Purpose = new string('あ', 250);
+            edit.MarkDraftChanged();
+            edit.MarkSaveStarted();
+            edit.OnSavedReceived(new ContextSavedMessage(2));
+
+            Assert.That(edit.IsEditing, Is.False);
+            Assert.That(ContextMessages.CountCodePoints(edit.GetDisplayedDocument().Purpose), Is.EqualTo(ContextMessages.MaxTextLength));
         }
 
         static ContextStateMessage CreateState(int revision, string purpose)

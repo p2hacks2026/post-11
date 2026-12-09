@@ -18,6 +18,14 @@ namespace KomariAR.Settings
         Reconnecting,
     }
 
+    /// <summary>メッセージ送信要求の結果。</summary>
+    public enum ContextSendResult
+    {
+        Sent,
+        NotConnected,
+        MessageTooLarge,
+    }
+
     /// <summary>
     /// PC ゲートウェイの /v1/context に ClientWebSocket で接続し、
     /// 受信したメッセージを Unity メインスレッドのイベントとして配送する。
@@ -179,16 +187,16 @@ namespace KomariAR.Settings
         }
 
         /// <summary>編集内容の保存（save）を送る。</summary>
-        public bool SendSave(int revision, ContextDocument document, out bool wasTruncated)
+        public ContextSendResult SendSave(int revision, ContextDocument document, out bool wasTruncated)
         {
             var json = ContextMessages.BuildSave(revision, document, out wasTruncated);
-            return TrySendJson(json);
+            return TrySendJsonDetailed(json);
         }
 
         /// <summary>「いますぐ整理」（integrate）を送る。</summary>
         public bool SendIntegrate()
         {
-            return TrySendJson(ContextMessages.BuildIntegrate());
+            return TrySendJsonDetailed(ContextMessages.BuildIntegrate()) == ContextSendResult.Sent;
         }
 
         void Update()
@@ -210,7 +218,7 @@ namespace KomariAR.Settings
                 if (Time.unscaledTime >= m_NextPingUnscaledTime)
                 {
                     m_NextPingUnscaledTime = Time.unscaledTime + k_PingIntervalSeconds;
-                    if (TrySendJson(ContextMessages.BuildPing()))
+                    if (TrySendJsonDetailed(ContextMessages.BuildPing()) == ContextSendResult.Sent)
                     {
                         m_AwaitingPong = true;
                         m_PongDeadlineUnscaledTime = Time.unscaledTime + k_PongTimeoutSeconds;
@@ -226,6 +234,7 @@ namespace KomariAR.Settings
 
         void OnApplicationPause(bool paused)
         {
+            var wasPaused = m_IsAppPaused;
             m_IsAppPaused = paused;
             if (!m_ShouldBeConnected)
                 return;
@@ -237,7 +246,7 @@ namespace KomariAR.Settings
                 ClearQueuedActions();
                 SetConnectionState(ContextConnectionState.Disconnected);
             }
-            else
+            else if (wasPaused)
             {
                 m_ReconnectFailureCount = 0;
                 HasConnectionFailed = false;
@@ -290,14 +299,14 @@ namespace KomariAR.Settings
                 HandleConnectionLost(timedOutId, "PongTimeout");
         }
 
-        bool TrySendJson(string json)
+        ContextSendResult TrySendJsonDetailed(string json)
         {
             if (ConnectionState != ContextConnectionState.Connected || string.IsNullOrEmpty(json))
-                return false;
+                return ContextSendResult.NotConnected;
 
             var payload = Encoding.UTF8.GetBytes(json);
             if (payload.Length > ContextMessages.MaxMessageBytes)
-                return false;
+                return ContextSendResult.MessageTooLarge;
 
             ActiveConnection connection;
             lock (m_ConnectionLock)
@@ -305,7 +314,9 @@ namespace KomariAR.Settings
                 connection = m_ActiveConnection;
             }
 
-            return connection != null && connection.EnqueueSend(payload);
+            return connection != null && connection.EnqueueSend(payload)
+                ? ContextSendResult.Sent
+                : ContextSendResult.NotConnected;
         }
 
         void StopActiveConnection()
@@ -381,7 +392,7 @@ namespace KomariAR.Settings
 
         static async Task TryCloseSocketGracefullyAsync(ClientWebSocket socket)
         {
-            if (socket.State != WebSocketState.Open)
+            if (socket.State != WebSocketState.Open && socket.State != WebSocketState.CloseReceived)
                 return;
 
             try

@@ -874,6 +874,12 @@ namespace KomariAR.Settings
                 ResetEdit();
         }
 
+        /// <summary>進行中の音声認識結果が後着しても無視されるよう受付番号を進める。</summary>
+        public void InvalidatePendingVoiceResults()
+        {
+            SessionToken++;
+        }
+
         /// <summary>音声認識結果を下書きへ反映してよいか（保存中・セッション不一致は拒否）。</summary>
         public bool CanApplyVoiceResult(int capturedSessionToken)
         {
@@ -907,6 +913,15 @@ namespace KomariAR.Settings
         /// <summary>サーバーから state を受けたときの遷移。ユーザーへ出す警告文があれば返す。</summary>
         public string OnStateReceived(ContextStateMessage state)
         {
+            return OnStateReceived(state, out _);
+        }
+
+        /// <summary>
+        /// サーバーから state を受けたときの遷移。未変更の下書きを張り替えた場合は draftReplaced=true を返す。
+        /// </summary>
+        public string OnStateReceived(ContextStateMessage state, out bool draftReplaced)
+        {
+            draftReplaced = false;
             LatestServerState = state;
             if (state == null || !IsEditing || IsSaving)
                 return null;
@@ -915,6 +930,7 @@ namespace KomariAR.Settings
             {
                 BaseRevision = state.Revision;
                 Draft = state.Context != null ? state.Context.Clone() : new ContextDocument();
+                draftReplaced = true;
                 return null;
             }
 
@@ -935,7 +951,7 @@ namespace KomariAR.Settings
             {
                 LatestServerState = new ContextStateMessage(
                     saved.Revision,
-                    Draft.Clone(),
+                    ContextMessages.ClampDocument(Draft, out _),
                     LatestServerState.Integrating,
                     LatestServerState.Consulting,
                     LatestServerState.Listening,

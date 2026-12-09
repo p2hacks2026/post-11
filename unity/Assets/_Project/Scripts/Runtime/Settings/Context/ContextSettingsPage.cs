@@ -135,6 +135,7 @@ namespace KomariAR.Settings
 
         SectionKind m_PendingDeleteSection = SectionKind.None;
         int m_PendingDeleteIndex = -1;
+        string m_PendingDeleteItemText = string.Empty;
         float m_PendingDeleteUntilUnscaledTime;
 
         string m_NoticeMessage = string.Empty;
@@ -165,7 +166,8 @@ namespace KomariAR.Settings
         public string Title => "コンテキスト";
         public int Order => 10;
 
-        bool IsVoiceBusy => m_VoiceInput != null && m_VoiceInput.state != VoiceInput.State.Idle;
+        bool IsAnyVoiceActive => m_VoiceInput != null && m_VoiceInput.state != VoiceInput.State.Idle;
+        bool IsOwnedVoiceBusy => m_VoiceAwaitingStart || (m_ActiveVoiceAction != VoiceActionKind.None && IsAnyVoiceActive);
 
         public void Build(RectTransform parent)
         {
@@ -252,14 +254,13 @@ namespace KomariAR.Settings
 
             if (m_ActiveVoiceAction != VoiceActionKind.None && m_VoiceAwaitingStart)
             {
-                if (IsVoiceBusy)
+                if (IsAnyVoiceActive)
                 {
                     m_VoiceAwaitingStart = false;
                 }
                 else if (now >= m_VoiceStartGraceUntilUnscaledTime)
                 {
-                    m_ActiveVoiceAction = VoiceActionKind.None;
-                    m_VoiceAwaitingStart = false;
+                    CancelActiveVoiceIfOwned();
                     needsRefresh = true;
                 }
             }
@@ -347,7 +348,10 @@ namespace KomariAR.Settings
             if (state != null && !state.Integrating)
                 m_IsIntegratePending = false;
 
-            var warning = m_EditState.OnStateReceived(state);
+            var warning = m_EditState.OnStateReceived(state, out var draftReplaced);
+            if (draftReplaced)
+                ClearPendingDelete();
+
             if (!string.IsNullOrEmpty(warning))
                 ShowStickyWarning(warning);
 
@@ -434,6 +438,7 @@ namespace KomariAR.Settings
             if (m_ExpandedSection == kind)
             {
                 CancelActiveVoiceIfOwned();
+                m_EditState.InvalidatePendingVoiceResults();
                 m_ExpandedSection = SectionKind.None;
                 m_EditState.EndEditIfUnmodified();
                 RefreshAllUi();
@@ -445,6 +450,7 @@ namespace KomariAR.Settings
                 return;
 
             CancelActiveVoiceIfOwned();
+            m_EditState.InvalidatePendingVoiceResults();
             m_ExpandedSection = kind;
             RefreshAllUi();
         }
@@ -577,14 +583,17 @@ namespace KomariAR.Settings
             if (index < 0 || index >= targetList.Count)
                 return;
 
-            // 1 回目で確認状態に切り替え、2 回目で実際に削除する（誤タップ防止）。
+            // 1 回目で確認状態に切り替え、2 回目で実際に削除する（誤タップ防止・文字列一致も確認）。
+            var itemText = targetList[index] ?? string.Empty;
             var isConfirmed = m_PendingDeleteSection == kind &&
                               m_PendingDeleteIndex == index &&
+                              string.Equals(m_PendingDeleteItemText, itemText, StringComparison.Ordinal) &&
                               Time.unscaledTime < m_PendingDeleteUntilUnscaledTime;
             if (!isConfirmed)
             {
                 m_PendingDeleteSection = kind;
                 m_PendingDeleteIndex = index;
+                m_PendingDeleteItemText = itemText;
                 m_PendingDeleteUntilUnscaledTime = Time.unscaledTime + k_DeleteConfirmTimeoutSeconds;
                 RefreshAllUi();
                 return;
@@ -600,23 +609,29 @@ namespace KomariAR.Settings
         {
             ClearPendingDelete();
             var isConnected = m_Client != null && m_Client.IsConnected;
-            if (!m_EditState.CanStartSave(isConnected, IsVoiceBusy))
+            if (!m_EditState.CanStartSave(isConnected, IsOwnedVoiceBusy))
                 return;
 
             CancelActiveVoiceIfOwned();
             m_EditState.MarkSaveStarted();
-            if (m_Client.SendSave(m_EditState.BaseRevision, m_EditState.Draft, out var wasTruncated))
+            var sendResult = m_Client.SendSave(m_EditState.BaseRevision, m_EditState.Draft, out var wasTruncated);
+            switch (sendResult)
             {
-                if (wasTruncated)
-                    ShowNotice("上限を超えた部分を切り詰めて保存します", isWarning: true, k_DefaultNoticeDurationSeconds);
-                RefreshAllUi();
+                case ContextSendResult.Sent:
+                    if (wasTruncated)
+                        ShowNotice("上限を超えた部分を切り詰めて保存します", isWarning: true, k_DefaultNoticeDurationSeconds);
+                    break;
+                case ContextSendResult.MessageTooLarge:
+                    m_EditState.MarkSaveFailedToSend();
+                    ShowNotice("内容が大きすぎるため保存できません（16 KB 上限）", isWarning: true, k_DefaultNoticeDurationSeconds);
+                    break;
+                default:
+                    m_EditState.MarkSaveFailedToSend();
+                    ShowNotice("PC につながっていないため保存できません", isWarning: true, k_DefaultNoticeDurationSeconds);
+                    break;
             }
-            else
-            {
-                m_EditState.MarkSaveFailedToSend();
-                ShowNotice("PC につながっていないため保存できません", isWarning: true, k_DefaultNoticeDurationSeconds);
-                RefreshAllUi();
-            }
+
+            RefreshAllUi();
         }
 
         void HandleRevertClicked()
@@ -634,9 +649,11 @@ namespace KomariAR.Settings
             if (m_ActiveVoiceAction == VoiceActionKind.None && !m_VoiceAwaitingStart)
                 return;
 
+            var shouldCancel = m_VoiceAwaitingStart ||
+                               (m_VoiceInput != null && m_VoiceInput.state == VoiceInput.State.Listening);
             m_ActiveVoiceAction = VoiceActionKind.None;
             m_VoiceAwaitingStart = false;
-            if (m_VoiceInput != null && m_VoiceInput.state == VoiceInput.State.Listening)
+            if (shouldCancel && m_VoiceInput != null)
                 m_VoiceInput.CancelListening();
         }
 
@@ -644,6 +661,7 @@ namespace KomariAR.Settings
         {
             m_PendingDeleteSection = SectionKind.None;
             m_PendingDeleteIndex = -1;
+            m_PendingDeleteItemText = string.Empty;
             m_PendingDeleteUntilUnscaledTime = 0f;
         }
 
@@ -1258,13 +1276,15 @@ namespace KomariAR.Settings
                 if (!active)
                     continue;
 
-                row.TextLabel.text = "・ " + (items[i] ?? string.Empty);
+                var itemText = items[i] ?? string.Empty;
+                row.TextLabel.text = "・ " + itemText;
                 row.DeleteButton.gameObject.SetActive(isExpanded);
                 if (!isExpanded)
                     continue;
 
                 var isArmed = m_PendingDeleteSection == view.Kind &&
                               m_PendingDeleteIndex == i &&
+                              string.Equals(m_PendingDeleteItemText, itemText, StringComparison.Ordinal) &&
                               now < m_PendingDeleteUntilUnscaledTime;
                 row.DeleteButtonLabel.text = isArmed ? k_DeleteConfirmLabel : k_DeleteLabel;
                 SettingsUiFactory.ApplyButtonColors(
@@ -1297,17 +1317,17 @@ namespace KomariAR.Settings
                 return;
 
             var isConnected = m_Client != null && m_Client.IsConnected;
-            var isVoiceBusy = IsVoiceBusy;
-            var canSave = m_EditState.CanStartSave(isConnected, isVoiceBusy);
+            var isOwnedVoiceBusy = IsOwnedVoiceBusy;
+            var canSave = m_EditState.CanStartSave(isConnected, isOwnedVoiceBusy);
             SetButtonInteractable(m_SaveButton, m_SaveButtonLabel, canSave);
             if (m_EditState.IsSaving)
                 m_SaveButtonLabel.text = "保存中…";
-            else if (isVoiceBusy)
+            else if (isOwnedVoiceBusy)
                 m_SaveButtonLabel.text = "認識完了待ち…";
             else
                 m_SaveButtonLabel.text = "保存";
 
-            SetButtonInteractable(m_RevertButton, m_RevertButtonLabel, !m_EditState.IsSaving && !isVoiceBusy);
+            SetButtonInteractable(m_RevertButton, m_RevertButtonLabel, !m_EditState.IsSaving && !isOwnedVoiceBusy);
         }
 
         (bool available, string reason) EvaluateVoiceAvailability()
