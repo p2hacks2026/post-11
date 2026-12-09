@@ -185,17 +185,20 @@ def test_listen_defers_transcription_and_discards_empty(context_gateway):
             with pytest.raises(WebSocketDisconnect):
                 consult.receive_json()
         assert listener.receive_json() == {"type": "heard", "chars": 10, "pending": 1}
-        assert state(client)["pending"][0]["source"] == "monologue"
-        assert state(client)["last_heard_at"]
+        current = state(client)
+        assert [entry["source"] for entry in current["pending"] + current["processed"]] == ["monologue"]
+        assert current["last_heard_at"]
     asr_called.clear()
     with client.websocket_connect(LISTEN) as listener:
         hello(listener)
         listener.send_bytes(AUDIO)
         assert asr_called.wait(2)
-    assert len(state(client)["pending"]) == 1
+    current = state(client)
+    assert len(current["pending"] + current["processed"]) == 1
 
 
-def test_integration_preserves_pending_on_failure_and_commits_bounded_summary(context_gateway):
+def test_integration_preserves_pending_on_failure_and_commits_bounded_summary(context_gateway, monkeypatch):
+    monkeypatch.setattr(work_context, "INTEGRATION_AFTER_CLOSE_SECS", .01)
     client, llm, *_ = context_gateway
     record_monologue(client)
     original = state(client)
@@ -207,13 +210,14 @@ def test_integration_preserves_pending_on_failure_and_commits_bounded_summary(co
     assert failed["pending"] == original["pending"]
     llm.mode = "success"
     assert client.post("/context/integrate", json={}).json()["status"] == "backoff"
+    llm.started.clear()
     with client.websocket_connect(CONSULT) as consult:
         hello(consult)
         generate(consult)
         reply = consult.receive_json()
         assert reply["type"] == "reply"
         acknowledge_display(consult, reply)
-    assert client.post("/context/integrate", json={}).status_code == 202
+    assert llm.started.wait(2)
     done = integration_finished(client)
     assert done["last_integration"]["status"] == "success"
     assert done["context"]["purpose"] == "ア" * 200
@@ -238,12 +242,16 @@ def test_integration_cancellation(context_gateway, interruption):
             hello(consult)
             assert client.post("/context/integrate", json={}).status_code == 409
             assert llm.cancelled.wait(2)
-    elif interruption == "save":
-        assert client.post("/context", json={**SUMMARY, "revision": state(client)["revision"]}).status_code == 200
+            current = integration_finished(client)
     else:
-        assert client.post("/context/clear", json={}).status_code == 200
-    assert llm.cancelled.wait(2)
-    current = integration_finished(client)
+        if interruption == "save":
+            assert client.post("/context", json={
+                **SUMMARY, "revision": state(client)["revision"],
+            }).status_code == 200
+        else:
+            assert client.post("/context/clear", json={}).status_code == 200
+        assert llm.cancelled.wait(2)
+        current = integration_finished(client)
     if interruption == "clear":
         assert current["last_integration"] is None
     else:
@@ -344,8 +352,90 @@ def test_llama_context_schema_and_extracts_quoted_ideas(malformed):
     asyncio.run(check())
 
 
+def test_last_consultation_close_requests_integration_after_delay(monkeypatch):
+    delay_secs = .05
+    monkeypatch.setattr(work_context, "INTEGRATION_AFTER_CLOSE_SECS", delay_secs)
+
+    async def check():
+        context = work_context.WorkContext()
+        context.append("monologue", "検討する案")
+        context.consultation_opened()
+        context.consultation_opened()
+        integrated = asyncio.Event()
+
+        class Inference:
+            async def integrate_context(self, summary, entries):
+                integrated.set()
+                return ContextDelta.model_validate(EMPTY_DELTA)
+
+        inference = Inference()
+        scheduled = asyncio.create_task(context.integrate_periodically(lambda: inference))
+        try:
+            context.consultation_closed()
+            assert context.integration_after_close is None
+            context.consultation_closed()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(integrated.wait(), delay_secs / 2)
+            await asyncio.wait_for(integrated.wait(), 1)
+            assert not context.pending
+        finally:
+            scheduled.cancel()
+            await asyncio.gather(scheduled, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_reopening_consultation_cancels_delayed_integration(monkeypatch):
+    delay_secs = .05
+    monkeypatch.setattr(work_context, "INTEGRATION_AFTER_CLOSE_SECS", delay_secs)
+
+    async def check():
+        context = work_context.WorkContext()
+        context.consultation_opened()
+        context.consultation_closed()
+        context.consultation_opened()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(context.integration_requested.wait(), delay_secs * 2)
+        context.consultation_closed()
+        await asyncio.wait_for(context.integration_requested.wait(), 1)
+
+    asyncio.run(check())
+
+
+def test_periodic_integration_runs_with_close_timer_pending(monkeypatch):
+    monkeypatch.setattr(work_context, "INTEGRATION_INTERVAL_SECS", .02)
+
+    async def check():
+        context = work_context.WorkContext()
+        context.append("monologue", "検討する案")
+        integrated = asyncio.Event()
+
+        class Inference:
+            async def integrate_context(self, summary, entries):
+                integrated.set()
+                return ContextDelta.model_validate(EMPTY_DELTA)
+
+        inference = Inference()
+        scheduled = asyncio.create_task(context.integrate_periodically(lambda: inference))
+        try:
+            for _ in range(3):
+                context.consultation_opened()
+                context.consultation_closed()
+                await asyncio.sleep(0)
+            await asyncio.wait_for(integrated.wait(), 1)
+            assert context.integration_after_close is not None
+            assert not context.pending
+        finally:
+            context.consultation_opened()
+            scheduled.cancel()
+            await asyncio.gather(scheduled, return_exceptions=True)
+
+    asyncio.run(check())
+
+
 def test_periodic_integration_preserves_caps_and_waits_for_consultation(monkeypatch):
     monkeypatch.setattr(work_context, "INTEGRATION_INTERVAL_SECS", .001)
+    monkeypatch.setattr(work_context, "INTEGRATION_AFTER_CLOSE_SECS", .001)
 
     async def check():
         context = work_context.WorkContext()

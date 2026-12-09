@@ -14,6 +14,7 @@ CONTEXT_FIELDS = (
     ("ideas", "候補案"), ("open_issues", "未解決"),
 )
 INTEGRATION_INTERVAL_SECS = 60
+INTEGRATION_AFTER_CLOSE_SECS = 10
 INTEGRATION_TIMEOUT_SECS = 60
 INTEGRATION_RETRY_SECS = 300
 MAX_PENDING_CHARS = 2000
@@ -140,6 +141,8 @@ class WorkContext:
         self.last_heard_at = None
         self.last_integration = None
         self.integration_task: asyncio.Task | None = None
+        self.integration_requested = asyncio.Event()
+        self.integration_after_close: asyncio.TimerHandle | None = None
         self.consultations = 0
         self.listener = None
         self.audio_queue = deque(maxlen=MAX_QUEUED_UTTERANCES)
@@ -169,12 +172,23 @@ class WorkContext:
 
     def consultation_opened(self):
         self.consultations += 1
+        if self.integration_after_close is not None:
+            self.integration_after_close.cancel()
+            self.integration_after_close = None
+        self.integration_requested.clear()
         self.cancel_integration()
 
     def consultation_closed(self):
         self.consultations -= 1
         if self.consultations == 0:
             self.audio_ready.set()
+            self.integration_after_close = asyncio.get_running_loop().call_later(
+                INTEGRATION_AFTER_CLOSE_SECS, self._request_integration_after_close,
+            )
+
+    def _request_integration_after_close(self):
+        self.integration_after_close = None
+        self.integration_requested.set()
 
     def _replace_summary(self, summary: WorkSummary):
         self.summary = summary
@@ -267,7 +281,16 @@ class WorkContext:
 
     async def integrate_periodically(self, inference):
         while True:
-            await asyncio.sleep(INTEGRATION_INTERVAL_SECS)
+            try:
+                async with asyncio.timeout(INTEGRATION_INTERVAL_SECS):
+                    await self.integration_requested.wait()
+            except TimeoutError:
+                pass
+            self.integration_requested.clear()
+            # A consultation can close before the cancelled task's callback runs.
+            task = self.integration_task
+            if task is not None and task.cancelling():
+                await asyncio.wait((task,))
             try:
                 self.start_integration(inference())
             except Exception:
