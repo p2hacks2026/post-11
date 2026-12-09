@@ -688,6 +688,7 @@ namespace KomariAR.EditorTools
             BuildDeskPassthrough(cam);
             SettingsBuilder.Build(rig, cam);
             WristMenuBuilder.Build(rig, cam);
+            ContextSettingsBuilder.Build(rig, cam);
 
             // 両手でつまんで拡大縮小(どこをつまんでも効く)
             var scalerGo = new GameObject("Two Hand Scaler");
