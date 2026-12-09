@@ -20,6 +20,7 @@ namespace Inspire.Consult.Protocol
         public const string Transcript = "transcript";
         public const string Reply = "reply";
         public const string Debug = "debug";
+        public const string Heard = "heard";
         public const string Error = "error";
         public const string Pong = "pong";
     }
@@ -296,6 +297,18 @@ namespace Inspire.Consult.Protocol
         public DebugMessage()
         {
             type = ConsultMessageTypes.Debug;
+        }
+    }
+
+    [Serializable]
+    public sealed class HeardMessage : ConsultMessage
+    {
+        public int chars;
+        public int pending;
+
+        public HeardMessage()
+        {
+            type = ConsultMessageTypes.Heard;
         }
     }
 
