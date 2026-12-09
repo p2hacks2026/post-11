@@ -8,6 +8,16 @@ namespace Inspire.Consult.UI
 {
     public sealed class ConsultPanelView : MonoBehaviour
     {
+        private static readonly Color DebugToggleOnNormal = new Color(0.18f, 0.48f, 0.72f, 1f);
+        private static readonly Color DebugToggleOnHighlighted = new Color(0.28f, 0.58f, 0.84f, 1f);
+        private static readonly Color DebugToggleOnPressed = new Color(0.12f, 0.36f, 0.56f, 1f);
+        private static readonly Color DebugToggleOffNormal = new Color(0.28f, 0.32f, 0.40f, 1f);
+        private static readonly Color DebugToggleOffHighlighted = new Color(0.40f, 0.48f, 0.60f, 1f);
+        private static readonly Color DebugToggleOffPressed = new Color(0.18f, 0.22f, 0.28f, 1f);
+
+        private const float MainTextAnchorMinYWithDebug = 0.68f;
+        private const float MainTextAnchorMaxYWithDebug = 0.99f;
+
         [SerializeField] private Canvas _canvas;
         [SerializeField] private GameObject _panelRoot;
         [SerializeField] private TMP_Text _mainText;
@@ -16,14 +26,36 @@ namespace Inspire.Consult.UI
         [SerializeField] private TMP_Text _closeButtonLabel;
         [SerializeField] private Button _consentButton;
         [SerializeField] private TMP_Text _consentButtonLabel;
+        [SerializeField] private GameObject _debugArea;
+        [SerializeField] private TMP_Text _debugText;
+        [SerializeField] private Button _debugToggleButton;
+        [SerializeField] private TMP_Text _debugToggleButtonLabel;
+
+        private bool _isPanelVisible;
+        private bool _isConsentPromptVisible;
+        private bool _isDebugFeatureEnabled;
+        private bool _isDebugUserVisible = true;
+        private ConsultDebugSnapshot _latestDebugSnapshot = ConsultDebugSnapshot.Empty;
+        private TMP_FontAsset _appliedFont;
+        private bool _hasSavedMainAnchors;
+        private Vector2 _defaultMainAnchorMin;
+        private Vector2 _defaultMainAnchorMax;
+        private Button _subscribedDebugToggleButton;
 
         public event Action OnCloseClicked;
         public event Action OnConsentClicked;
 
         public Canvas Canvas => _canvas;
+        public TMP_Text MainTextComponent => _mainText;
+        public GameObject PanelRootObject => ResolveVisibilityTarget();
         public string CurrentMainText => _mainText != null ? _mainText.text : string.Empty;
         public string CurrentStatusText => _statusText != null ? _statusText.text : string.Empty;
+        public string CurrentDebugText => _debugText != null ? _debugText.text : string.Empty;
         public bool IsVisible => ResolveVisibilityTarget().activeSelf;
+        public bool IsDebugFeatureEnabled => _isDebugFeatureEnabled;
+        public bool IsDebugUserVisible => _isDebugUserVisible;
+        public bool IsDebugAreaVisible => _debugArea != null && _debugArea.activeSelf;
+        public bool IsDebugToggleButtonVisible => _debugToggleButton != null && _debugToggleButton.gameObject.activeSelf;
 
         private void Awake()
         {
@@ -31,6 +63,8 @@ namespace Inspire.Consult.UI
             {
                 _canvas = GetComponent<Canvas>();
             }
+
+            CaptureDefaultMainTextAnchors();
 
             if (_closeButton != null)
             {
@@ -41,6 +75,10 @@ namespace Inspire.Consult.UI
             {
                 _consentButton.onClick.AddListener(HandleConsentClicked);
             }
+
+            SubscribeDebugToggleButton();
+            ConfigureDebugTextComponent();
+            RefreshDebugPresentation();
         }
 
         private void OnDestroy()
@@ -54,10 +92,15 @@ namespace Inspire.Consult.UI
             {
                 _consentButton.onClick.RemoveListener(HandleConsentClicked);
             }
+
+            UnsubscribeDebugToggleButton();
         }
 
         public void ApplyViewModel(ConsultViewModel viewModel)
         {
+            _isPanelVisible = viewModel.IsPanelVisible;
+            _isConsentPromptVisible = viewModel.IsConsentPromptVisible;
+
             ResolveVisibilityTarget().SetActive(viewModel.IsPanelVisible);
 
             if (_mainText != null)
@@ -75,6 +118,35 @@ namespace Inspire.Consult.UI
             {
                 _consentButton.gameObject.SetActive(viewModel.IsConsentPromptVisible);
             }
+
+            RefreshDebugPresentation();
+        }
+
+        public void SetDebugFeatureEnabled(bool enabled)
+        {
+            _isDebugFeatureEnabled = enabled;
+            RefreshDebugPresentation();
+        }
+
+        public void SetDebugVisible(bool visible)
+        {
+            _isDebugUserVisible = visible;
+            RefreshDebugPresentation();
+        }
+
+        public void ToggleDebugVisible()
+        {
+            _isDebugUserVisible = !_isDebugUserVisible;
+            RefreshDebugPresentation();
+        }
+
+        public void ApplyDebugSnapshot(ConsultDebugSnapshot snapshot)
+        {
+            _latestDebugSnapshot = snapshot ?? ConsultDebugSnapshot.Empty;
+            if (_debugText != null)
+            {
+                _debugText.text = _latestDebugSnapshot.FormatDisplayText();
+            }
         }
 
         public void SetFontAsset(TMP_FontAsset font)
@@ -84,10 +156,13 @@ namespace Inspire.Consult.UI
                 return;
             }
 
+            _appliedFont = font;
             ApplyFont(_mainText, font);
             ApplyFont(_statusText, font);
             ApplyFont(_closeButtonLabel, font);
             ApplyFont(_consentButtonLabel, font);
+            ApplyFont(_debugText, font);
+            ApplyFont(_debugToggleButtonLabel, font);
         }
 
         public void SetWorldCamera(Camera worldCamera)
@@ -116,6 +191,142 @@ namespace Inspire.Consult.UI
             _closeButtonLabel = closeButtonLabel;
             _consentButton = consentButton;
             _consentButtonLabel = consentButtonLabel;
+            _hasSavedMainAnchors = false;
+            CaptureDefaultMainTextAnchors();
+        }
+
+        public void BindDebugReferences(
+            GameObject debugArea,
+            TMP_Text debugText,
+            Button debugToggleButton,
+            TMP_Text debugToggleButtonLabel)
+        {
+            UnsubscribeDebugToggleButton();
+            _debugArea = debugArea;
+            _debugText = debugText;
+            _debugToggleButton = debugToggleButton;
+            _debugToggleButtonLabel = debugToggleButtonLabel;
+
+            ConfigureDebugTextComponent();
+            if (_appliedFont != null)
+            {
+                ApplyFont(_debugText, _appliedFont);
+                ApplyFont(_debugToggleButtonLabel, _appliedFont);
+            }
+
+            SubscribeDebugToggleButton();
+            ApplyDebugSnapshot(_latestDebugSnapshot);
+            RefreshDebugPresentation();
+        }
+
+        private void CaptureDefaultMainTextAnchors()
+        {
+            if (_hasSavedMainAnchors || _mainText == null)
+            {
+                return;
+            }
+
+            var mainRect = _mainText.rectTransform;
+            if (mainRect != null)
+            {
+                _defaultMainAnchorMin = mainRect.anchorMin;
+                _defaultMainAnchorMax = mainRect.anchorMax;
+                _hasSavedMainAnchors = true;
+            }
+        }
+
+        private void ConfigureDebugTextComponent()
+        {
+            if (_debugText != null)
+            {
+                _debugText.richText = false;
+            }
+        }
+
+        private void SubscribeDebugToggleButton()
+        {
+            if (_debugToggleButton == null || ReferenceEquals(_subscribedDebugToggleButton, _debugToggleButton))
+            {
+                return;
+            }
+
+            UnsubscribeDebugToggleButton();
+            _debugToggleButton.onClick.AddListener(HandleDebugToggleClicked);
+            _subscribedDebugToggleButton = _debugToggleButton;
+        }
+
+        private void UnsubscribeDebugToggleButton()
+        {
+            if (_subscribedDebugToggleButton != null)
+            {
+                _subscribedDebugToggleButton.onClick.RemoveListener(HandleDebugToggleClicked);
+                _subscribedDebugToggleButton = null;
+            }
+        }
+
+        private void RefreshDebugPresentation()
+        {
+            var canShowDebugControls = _isDebugFeatureEnabled && _isPanelVisible && !_isConsentPromptVisible;
+            var showDebugArea = canShowDebugControls && _isDebugUserVisible;
+
+            if (_debugToggleButton != null)
+            {
+                _debugToggleButton.gameObject.SetActive(canShowDebugControls);
+                UpdateDebugToggleColors(_isDebugUserVisible);
+            }
+
+            if (_debugArea != null)
+            {
+                _debugArea.SetActive(showDebugArea);
+            }
+
+            if (_debugText != null && showDebugArea)
+            {
+                _debugText.text = _latestDebugSnapshot.FormatDisplayText();
+            }
+
+            UpdateMainTextLayout(showDebugArea);
+        }
+
+        private void UpdateMainTextLayout(bool compactForDebug)
+        {
+            CaptureDefaultMainTextAnchors();
+            if (!_hasSavedMainAnchors || _mainText == null)
+            {
+                return;
+            }
+
+            var mainRect = _mainText.rectTransform;
+            if (mainRect == null)
+            {
+                return;
+            }
+
+            if (compactForDebug)
+            {
+                mainRect.anchorMin = new Vector2(_defaultMainAnchorMin.x, MainTextAnchorMinYWithDebug);
+                mainRect.anchorMax = new Vector2(_defaultMainAnchorMax.x, MainTextAnchorMaxYWithDebug);
+            }
+            else
+            {
+                mainRect.anchorMin = _defaultMainAnchorMin;
+                mainRect.anchorMax = _defaultMainAnchorMax;
+            }
+        }
+
+        private void UpdateDebugToggleColors(bool isOn)
+        {
+            if (_debugToggleButton == null)
+            {
+                return;
+            }
+
+            var colors = _debugToggleButton.colors;
+            colors.normalColor = isOn ? DebugToggleOnNormal : DebugToggleOffNormal;
+            colors.highlightedColor = isOn ? DebugToggleOnHighlighted : DebugToggleOffHighlighted;
+            colors.pressedColor = isOn ? DebugToggleOnPressed : DebugToggleOffPressed;
+            colors.selectedColor = colors.normalColor;
+            _debugToggleButton.colors = colors;
         }
 
         private GameObject ResolveVisibilityTarget()
@@ -139,6 +350,11 @@ namespace Inspire.Consult.UI
         private void HandleConsentClicked()
         {
             OnConsentClicked?.Invoke();
+        }
+
+        private void HandleDebugToggleClicked()
+        {
+            ToggleDebugVisible();
         }
     }
 }

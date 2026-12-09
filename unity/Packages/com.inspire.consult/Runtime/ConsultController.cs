@@ -32,6 +32,7 @@ namespace Inspire.Consult
         [TextArea(2, 4)]
         [SerializeField] private string _workContext = string.Empty;
         [SerializeField] private bool _grantConsentOnStart;
+        [SerializeField] private bool _debugEnabled;
 
         [Header("Audio Input")]
         [SerializeField] private ConsultAudioInputMode _audioInputMode = ConsultAudioInputMode.Microphone;
@@ -74,10 +75,13 @@ namespace Inspire.Consult
         public bool HasFullConsent => _stateMachine != null && _stateMachine.HasFullConsent;
         public ConsultInferenceMode InferenceMode => _inferenceMode;
         public string GatewayUrl => _gatewayUrl;
+        public bool DebugEnabled => _config != null ? _config.DebugEnabled : _debugEnabled;
+        public ConsultDebugSnapshot LatestDebugSnapshot => _stateMachine != null ? _stateMachine.LatestDebugSnapshot : ConsultDebugSnapshot.Empty;
 
         public event Action<ConsultViewModel> OnViewModelChanged;
         public event Action<ConsultTurnMetrics> OnTurnMetricsRecorded;
         public event Action<int, string> OnTranscriptIntentObserved;
+        public event Action<ConsultDebugSnapshot> OnDebugSnapshotChanged;
 
         private void Awake()
         {
@@ -90,6 +94,7 @@ namespace Inspire.Consult
             if (_initialized && _stateMachine != null)
             {
                 ApplyViewModel(_stateMachine.GetViewModel());
+                SyncDebugToPanelView();
             }
         }
 
@@ -162,6 +167,17 @@ namespace Inspire.Consult
             {
                 _config.WorkContext = _workContext;
             }
+        }
+
+        public void SetDebugEnabled(bool enabled)
+        {
+            _debugEnabled = enabled;
+            if (_config != null)
+            {
+                _config.DebugEnabled = enabled;
+            }
+
+            SyncDebugToPanelView();
         }
 
         public void SetFontAsset(TMP_FontAsset font)
@@ -285,6 +301,8 @@ namespace Inspire.Consult
             {
                 ApplyViewModel(_stateMachine.GetViewModel());
             }
+
+            SyncDebugToPanelView();
         }
 
         public void ConfigureForHarness(
@@ -338,7 +356,8 @@ namespace Inspire.Consult
                 GenerateDeadlineMs = Math.Max(500, _generateDeadlineMs),
                 NoResponseTimeoutMs = Math.Max(1000, _noResponseTimeoutMs),
                 PingIntervalMs = Math.Max(1000, _pingIntervalMs),
-                WorkContext = _workContext
+                WorkContext = _workContext,
+                DebugEnabled = _debugEnabled
             };
 
             _inference = _customInference ?? CreateInference();
@@ -350,6 +369,7 @@ namespace Inspire.Consult
             _stateMachine.OnStopAudioCaptureRequested += HandleStopAudioCapture;
             _stateMachine.OnTurnMetricsRecorded += HandleTurnMetricsRecorded;
             _stateMachine.OnTranscriptIntentObserved += HandleTranscriptIntentObserved;
+            _stateMachine.OnDebugSnapshotChanged += HandleDebugSnapshotChanged;
 
             if (_grantConsentOnStart)
             {
@@ -359,6 +379,7 @@ namespace Inspire.Consult
             _initialized = true;
             ApplyFontToViews();
             ApplyViewModel(_stateMachine.GetViewModel());
+            SyncDebugToPanelView();
         }
 
         private void TeardownRuntime(bool disposeCustom = false)
@@ -383,6 +404,7 @@ namespace Inspire.Consult
                 _stateMachine.OnStartAudioCaptureRequested -= HandleStartAudioCapture;
                 _stateMachine.OnTurnMetricsRecorded -= HandleTurnMetricsRecorded;
                 _stateMachine.OnTranscriptIntentObserved -= HandleTranscriptIntentObserved;
+                _stateMachine.OnDebugSnapshotChanged -= HandleDebugSnapshotChanged;
                 _stateMachine.Dispose();
                 _stateMachine.OnStopAudioCaptureRequested -= HandleStopAudioCapture;
                 _stateMachine = null;
@@ -571,6 +593,27 @@ namespace Inspire.Consult
         private void HandleTranscriptIntentObserved(int turnId, string intent)
         {
             OnTranscriptIntentObserved?.Invoke(turnId, intent);
+        }
+
+        private void HandleDebugSnapshotChanged(ConsultDebugSnapshot snapshot)
+        {
+            if (_panelView != null)
+            {
+                _panelView.ApplyDebugSnapshot(snapshot);
+            }
+
+            OnDebugSnapshotChanged?.Invoke(snapshot);
+        }
+
+        private void SyncDebugToPanelView()
+        {
+            if (_panelView == null)
+            {
+                return;
+            }
+
+            _panelView.SetDebugFeatureEnabled(DebugEnabled);
+            _panelView.ApplyDebugSnapshot(LatestDebugSnapshot);
         }
     }
 }
