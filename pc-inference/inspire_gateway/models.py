@@ -223,6 +223,11 @@ class IntentDecision:
     intent: str
     cached_tokens: int | None = None
     prompt_tokens: int | None = None
+    source: str = "llm"
+
+
+class IntentPrimeError(RuntimeError):
+    pass
 
 
 class Llama:
@@ -234,6 +239,7 @@ class Llama:
         self.fixed_prompt: str | None = None
         self.has_intent_cache = False
         self.intent_llm_enabled = use_intent_slot and is_intent_llm_enabled()
+        self.intent_slot = asyncio.Lock()
         self.warned_about_intent_prime = False
         self.intent_token_ids: dict[str, int] = {}
         self.http = httpx.AsyncClient(
@@ -260,13 +266,16 @@ class Llama:
         response.raise_for_status()
 
         if self.intent_llm_enabled:
-            self.has_intent_cache = False
-            try:
-                await self._prime_intent()
-            except Exception:
-                if not self.warned_about_intent_prime:
-                    LOGGER.warning("Could not prepare the LLM intent classifier.")
-                    self.warned_about_intent_prime = True
+            async with self.intent_slot:
+                self.has_intent_cache = False
+                try:
+                    await self._prime_intent()
+                except Exception:
+                    if not self.warned_about_intent_prime:
+                        LOGGER.warning("Could not prepare the LLM intent classifier.")
+                        self.warned_about_intent_prime = True
+                    raise IntentPrimeError("Could not prepare the LLM intent classifier.") from None
+                self.warned_about_intent_prime = False
 
     async def _prime_intent(self) -> None:
         if not self.intent_token_ids:
@@ -467,7 +476,8 @@ class Inference:
         self.llm_slot = asyncio.Lock()
         self.prime_tasks: set[asyncio.Task] = set()
         self.llm_ready = True
-        self.intent_llm_enabled = is_intent_llm_enabled()
+        self.intent_llm_enabled = getattr(llm, "intent_llm_enabled", False)
+        self.intent_slot = getattr(llm, "intent_slot", None) or asyncio.Lock()
         self.intent_consecutive_failures = 0
         self.intent_retry_at = 0.0
 
@@ -505,19 +515,23 @@ class Inference:
 
     async def classify_intent(
         self, previous_reply: str, utterance: str, remaining_secs: float,
-    ) -> IntentDecision | None:
-        if not self.intent_llm_enabled or monotonic() < self.intent_retry_at:
-            return None
-        if not self.llm_ready or self._has_pending_prime() or self.llm_slot.locked():
-            return None
+    ) -> IntentDecision:
+        if not self.intent_llm_enabled:
+            return IntentDecision("continue", source="disabled")
+        if monotonic() < self.intent_retry_at:
+            return IntentDecision("continue", source="cooldown")
+        if self.intent_slot.locked():
+            return IntentDecision("continue", source="busy")
+        if not self.llm_ready:
+            return IntentDecision("continue", source="error")
         timeout = min(INTENT_TIMEOUT_SECS, remaining_secs)
         if timeout <= 0:
-            return None
+            return IntentDecision("continue", source="error")
         try:
             async with asyncio.timeout(timeout):
-                async with self.llm_slot:
+                async with self.intent_slot:
                     if monotonic() < self.intent_retry_at:
-                        return None
+                        return IntentDecision("continue", source="cooldown")
                     decision = await self.llm.classify_intent(previous_reply, utterance)
         except Exception:
             # Engine exceptions may contain dialogue.
@@ -525,7 +539,7 @@ class Inference:
             if self.intent_consecutive_failures >= INTENT_FAILURE_LIMIT:
                 self.intent_retry_at = monotonic() + INTENT_COOLDOWN_SECS
                 self.intent_consecutive_failures = 0
-            return None
+            return IntentDecision("continue", source="error")
         self.intent_consecutive_failures = 0
         return decision
 
@@ -568,6 +582,9 @@ class Inference:
     async def _try_prime(self) -> bool:
         try:
             await self.llm.prime()
+        except IntentPrimeError:
+            # The adapter already warns once per series of intent preparation failures.
+            return False
         except Exception:
             LOGGER.warning("Could not prime the LLM cache.")
             return False

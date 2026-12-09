@@ -38,6 +38,8 @@ class StubVad:
 
 
 class StubLlm:
+    intent_llm_enabled = True
+
     def __init__(self):
         self.started = Event()
         self.cancelled = Event()
@@ -215,7 +217,7 @@ def test_displayed_logs_metadata_only_once(gateway):
     assert turn["transcript"] == {
         "job_id": "asr", "text": transcript["text"], "intent": transcript["intent"],
         "asr_ms": transcript["timings"]["asr_end"] - transcript["timings"]["asr_start"],
-        "intent_source": "fallback", "intent_ms": turn["transcript"]["intent_ms"],
+        "intent_source": "error", "intent_ms": turn["transcript"]["intent_ms"],
     }
     assert turn["transcript"]["intent_ms"] >= 0
     assert "private upstream content" not in json.dumps(turn)
@@ -227,8 +229,8 @@ def test_displayed_logs_metadata_only_once(gateway):
     ("以上です", "end", False, "end", "llm"),
     ("終了", "continue", False, "end", "rule"),
     ("Finish", "continue", False, "end", "rule"),
-    ("候補はこれです", None, False, "continue", "fallback"),
-    ("候補はこれです", None, True, "continue", "fallback"),
+    ("候補はこれです", None, False, "continue", "error"),
+    ("候補はこれです", None, True, "continue", "error"),
     ("……", "end", False, "empty", "rule"),
 ])
 def test_transcript_intent_and_previous_reply(
@@ -266,6 +268,28 @@ def test_transcript_intent_and_previous_reply(
     if intent_source == "llm":
         assert turn["transcript"]["intent_cache_n"] == 17
         assert turn["transcript"]["intent_prompt_n"] == 32
+
+
+def test_fallback_reply_clears_previous_reply(gateway):
+    client, llm, _, _, _ = gateway
+    llm.completion = Completion("これは別の案です。", "stop")
+    llm.intent = "continue"
+    with client.websocket_connect(URL) as socket:
+        hello(socket)
+        generate(socket)
+        assert socket.receive_json()["text"] == llm.completion.text
+        llm.completion = None
+        socket.send_json({"type": "generate", "job_id": "fallback", "turn_id": 2, "context": CONTEXT})
+        assert socket.receive_json()["fallback"] is True
+        socket.send_bytes(bytes(50 * 1024))
+        assert socket.receive_json()["type"] == "speech_start"
+        final = socket.receive_json()
+        socket.send_json({
+            "type": "transcribe", "job_id": "asr", "turn_id": 3,
+            "utterance_ids": [final["utterance_id"]],
+        })
+        assert socket.receive_json()["intent"] == "continue"
+        assert llm.intent_inputs == [("", llm.transcript)]
 
 
 @pytest.mark.parametrize(("gateway", "opt_in"), [(False, True), (True, False), (True, True)], indirect=["gateway"])

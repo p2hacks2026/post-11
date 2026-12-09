@@ -227,22 +227,19 @@ class Consultation:
         intent = classify(text)
         intent_source = "rule"
         decision = None
-        if intent == "continue" and self.inference.intent_llm_enabled:
+        if intent == "continue":
             remaining_secs = expires_at - intent_started_at - TRANSCRIPT_SEND_MARGIN_SECS
             decision = await self.inference.classify_intent(
                 self.previous_reply, text, remaining_secs,
             )
-            if decision is None:
-                intent_source = "fallback"
-            else:
-                intent, intent_source = decision.intent, "llm"
+            intent, intent_source = decision.intent, decision.source
         intent_debug = None
         if self.debug_turns is not None:
             intent_debug = {
                 "intent_source": intent_source,
                 "intent_ms": (time.perf_counter() - intent_started_at) * 1000,
             }
-            if decision is not None:
+            if decision is not None and intent_source == "llm":
                 intent_debug.update(intent_cache_n=decision.cached_tokens, intent_prompt_n=decision.prompt_tokens)
         last = utterances[-1]
         return {
@@ -325,8 +322,8 @@ class Consultation:
         elif turn_id in self.transcripts:
             self.displayable[job_id] = (self.transcripts[turn_id], metadata)
         debug_frame = generation[0] if generation is not None else None
-        if result["type"] == "reply" and not result["fallback"] and context_generation == self.context_generation:
-            self.previous_reply = result["text"]
+        if result["type"] == "reply" and context_generation == self.context_generation:
+            self.previous_reply = "" if result["fallback"] else result["text"]
         if (
             result["type"] == "reply"
             and not result["fallback"]

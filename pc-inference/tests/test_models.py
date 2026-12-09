@@ -117,7 +117,9 @@ def test_prime_renders_fixed_prompt_once_and_skips_intent_when_off(monkeypatch):
         try:
             await llama.prime()
             await llama.prime()
-            assert await inference.classify_intent("", "架空の相談", 1) is None
+            assert await inference.classify_intent("", "架空の相談", 1) == models.IntentDecision(
+                "continue", source="disabled",
+            )
             classify_intent.assert_not_awaited()
         finally:
             inference.close()
@@ -192,7 +194,10 @@ def test_llama_intent_uses_separate_slot_and_checks_probability(monkeypatch, pro
             assert tokenize_labels == ["end", "continue"]
             assert [payload["n_predict"] for payload in requests] == [0, 0]
             decision = await inference.classify_intent("ほかにありますか？", "大丈夫です", 1)
-            assert decision == (models.IntentDecision(expected, 17, 32) if expected else None)
+            assert decision == (
+                models.IntentDecision(expected, 17, 32) if expected else
+                models.IntentDecision("continue", source="error")
+            )
             assert [payload["n_predict"] for payload in requests] == [0, 0, 1]
         finally:
             inference.close()
@@ -205,6 +210,7 @@ def test_intent_cooldown_after_three_consecutive_failures(monkeypatch):
     async def run():
         class Stub:
             calls = 0
+            intent_llm_enabled = True
 
             async def classify_intent(self, _previous, _utterance):
                 self.calls += 1
@@ -220,15 +226,68 @@ def test_intent_cooldown_after_three_consecutive_failures(monkeypatch):
         inference = Inference(None, None, llm)
         try:
             for _ in range(3):
-                assert await inference.classify_intent("", "架空の相談", 0.01) is None
+                decision = await inference.classify_intent("", "架空の相談", 0.01)
+                assert decision.source == "error"
             now += 59
-            assert await inference.classify_intent("", "架空の相談", 1) is None
+            assert (await inference.classify_intent("", "架空の相談", 1)).source == "cooldown"
             assert llm.calls == 3
             now += 1
             assert await inference.classify_intent("", "架空の相談", 1) == models.IntentDecision("continue")
             assert llm.calls == 4
         finally:
             inference.close()
+
+    asyncio.run(run())
+
+
+def test_intent_slot_is_independent_and_cleanup_failure_is_retried(monkeypatch, caplog):
+    monkeypatch.setattr(models, "PRIME_RETRY_DELAYS_SECS", (0,))
+
+    async def run():
+        can_prime_intent = False
+
+        def handler(request):
+            payload = json.loads(request.content)
+            if request.url.path == "/apply-template":
+                return httpx.Response(200, json={
+                    "prompt": "固定<|im_start|>user\n" + payload["messages"][-1]["content"],
+                })
+            if request.url.path == "/tokenize":
+                return httpx.Response(200, json={"tokens": [10 if payload["content"] == "end" else 20]})
+            if payload["id_slot"] == 1:
+                assert inference.llm_slot.locked() and inference.intent_slot.locked()
+                if not can_prime_intent:
+                    return httpx.Response(500, text="private upstream content")
+            return httpx.Response(200, json={})
+
+        llama = Llama(transport=httpx.MockTransport(handler))
+        inference = Inference(None, None, llama)
+        classify_intent = AsyncMock(return_value=models.IntentDecision("end"))
+        monkeypatch.setattr(llama, "classify_intent", classify_intent)
+        try:
+            async with inference.llm_slot:
+                assert (await inference.classify_intent("", "架空の相談", 1)).intent == "end"
+            async with inference.intent_slot:
+                assert (await inference.classify_intent("", "架空の相談", 1)).source == "busy"
+            classify_intent.assert_awaited_once()
+
+            inference.prime_after_consultation()
+            await inference.wait_for_prime()
+            assert not inference.llm_ready
+            assert caplog.text.count("Could not prepare the LLM intent classifier.") == 1
+            can_prime_intent = True
+            inference.prime_after_consultation()
+            await inference.wait_for_prime()
+            assert inference.llm_ready
+            can_prime_intent = False
+            inference.prime_after_consultation()
+            await inference.wait_for_prime()
+            assert not inference.llm_ready
+            assert caplog.text.count("Could not prepare the LLM intent classifier.") == 2
+            assert "private upstream content" not in caplog.text
+        finally:
+            inference.close()
+            await llama.http.aclose()
 
     asyncio.run(run())
 
