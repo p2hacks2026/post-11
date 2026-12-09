@@ -34,7 +34,9 @@ Set-Location pc-inference
 
 `pc-inference` から実行します。単体テストはスタブを使います。固定 WAV の確認は `/health` が `ok` になってから実行します。
 
-空の発話は規則で `empty` と判定します。本文がある場合は、LLM が同じ接続で直前に作った返信と今の発話から `end` か `continue` を選びます。「終了」や「Finish」も、今の相談を閉じる指示かどうかを LLM が判断します。LLM が準備中、判定に失敗、または応答が時間内に返らない場合は、従来の規則を使います。
+規則が `empty` または `end` を返すと、その時点で判定を確定します。「終了」や「Finish」は規則で `end` になります。規則が `continue` を返した場合は、同じ接続で直前に作った返信と今の発話を LLM に渡します。両候補の先頭トークンの確率を比べ、`end` がしきい値以上なら相談を閉じます。LLM が準備中、失敗、または時間切れの場合は規則の `continue` を使います。
+
+モデルを差し替えたら、`tools/eval_intent.py ../local_only/eval/intent-new-model.json --intents-only` で LLM の判定を再評価し、`inspire_gateway/models.py` の `INTENT_END_THRESHOLD` を決め直します。
 
 llama-server は `--parallel 2 -c 8192` で起動します。各スロットの文脈長は 4096 トークンです。返信・整理にはスロット 0、終了判定にはスロット 1 を指定します。終了判定の固定指示をスロット 1 に準備し、各回の入力はその後ろに置きます。指示と判定時間の上限は `inspire_gateway/models.py` の定数で調整できます。
 

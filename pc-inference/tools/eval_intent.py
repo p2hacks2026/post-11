@@ -18,11 +18,12 @@ from intent_cases import FOLLOW_UPS, PAIRS
 from inspire_gateway.__main__ import llama_args
 from inspire_gateway.app import warm_llama
 from inspire_gateway.language import classify, make_prompt, validate_reply
-from inspire_gateway.models import INTENT_TIMEOUT_SECS, Llama
+from inspire_gateway.models import INTENT_END_THRESHOLD, INTENT_TIMEOUT_SECS, Llama
 from inspire_gateway.protocol import Context, HistoryEntry
 from inspire_gateway.work_context import WorkSummary
 
 PORT = 8092
+THRESHOLDS = (0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995, 0.999, 0.9995, 0.9999, 1.0)
 
 
 def intent_cases():
@@ -42,10 +43,12 @@ async def evaluate_intents(llama):
         rule_ms = (perf_counter() - start) * 1000
         intent = rule
         error = None
+        end_probability = None
         if rule != "empty":
             try:
                 async with asyncio.timeout(INTENT_TIMEOUT_SECS):
-                    intent = await llama.classify_intent(previous, utterance)
+                    end_probability = await llama.intent_end_probability(previous, utterance)
+                intent = "end" if end_probability >= INTENT_END_THRESHOLD else "continue"
             except Exception as exc:
                 error = type(exc).__name__
         intent_ms = (perf_counter() - start) * 1000
@@ -54,9 +57,24 @@ async def evaluate_intents(llama):
             "rule": rule, "rule_ms": rule_ms, "llm": intent, "llm_ms": intent_ms,
             "rule_or_llm": "end" if rule == "end" else intent,
             "rule_or_llm_ms": intent_ms if rule == "continue" else rule_ms,
-            "error": error,
+            "error": error, "end_probability": end_probability,
         })
     return rows
+
+
+def summarize_thresholds(rows):
+    def ends(row, threshold):
+        probability = row["end_probability"]
+        return row["rule"] == "end" if probability is None else probability >= threshold
+
+    return [
+        {
+            "threshold": threshold,
+            "false_closes": sum(ends(row, threshold) for row in rows if row["expected"] == "continue"),
+            "correct_closes": sum(ends(row, threshold) for row in rows if row["expected"] == "end"),
+        }
+        for threshold in sorted({*THRESHOLDS, INTENT_END_THRESHOLD})
+    ]
 
 
 def summarize_intents(rows):
@@ -115,7 +133,7 @@ async def evaluate_replies(llama, *, classify_with_llm):
     return rows
 
 
-async def run(args, *, baseline, output):
+async def run(args, *, baseline, output, intents_only=False):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", PORT))
     available_kib = int(subprocess.check_output(
@@ -134,6 +152,10 @@ async def run(args, *, baseline, output):
         llama = Llama(base_url=f"http://127.0.0.1:{PORT}")
         try:
             await warm_llama(llama)
+            if intents_only:
+                output["intents"] = await evaluate_intents(llama)
+                output["thresholds"] = summarize_thresholds(output["intents"])
+                return
             output["replies"] = await evaluate_replies(llama, classify_with_llm=not baseline)
             output["first_text_median_ms"] = median(
                 row["first_text_ms"] for row in output["replies"] if row["first_text_ms"] is not None
@@ -161,6 +183,7 @@ async def run(args, *, baseline, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New JSON result file in local_only/eval")
+    parser.add_argument("--intents-only", action="store_true", help="Only measure intent on the two-slot server")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     baseline_args = llama_args(PORT)
@@ -169,8 +192,11 @@ def main():
     results = {"baseline": {}, "candidate": {}}
     with args.output.open("x", encoding="utf-8") as file:
         try:
-            asyncio.run(run(baseline_args, baseline=True, output=results["baseline"]))
-            asyncio.run(run(llama_args(PORT), baseline=False, output=results["candidate"]))
+            if not args.intents_only:
+                asyncio.run(run(baseline_args, baseline=True, output=results["baseline"]))
+            asyncio.run(run(
+                llama_args(PORT), baseline=False, output=results["candidate"], intents_only=args.intents_only,
+            ))
         finally:
             json.dump(results, file, ensure_ascii=False, indent=2)
             file.write("\n")

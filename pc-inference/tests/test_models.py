@@ -6,6 +6,7 @@ import httpx
 import numpy as np
 import pytest
 
+from inspire_gateway import models
 from inspire_gateway.models import INTENT_PREFIX, Completion, Inference, Llama
 
 
@@ -124,35 +125,46 @@ def test_prime_renders_fixed_prompt_once_and_reuses_it():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("output", "expected"), [("end", "end"), ("end or continue", None)])
-def test_llama_intent_uses_separate_slot_and_rejects_invalid_output(output, expected):
+@pytest.mark.parametrize(("probability", "expected"), [(0.95, "end"), (0.7, "continue"), (None, None)])
+def test_llama_intent_uses_separate_slot_and_checks_probability(monkeypatch, probability, expected):
+    monkeypatch.setattr(models, "INTENT_END_THRESHOLD", 0.9)
+
     async def run():
         requests = []
 
         def handler(request):
-            assert request.url.path == "/completion"
             payload = json.loads(request.content)
+            if request.url.path == "/tokenize":
+                token_ids = {"end": 10, "continue": 20}
+                return httpx.Response(200, json={"tokens": [token_ids[payload["content"]]]})
+            assert request.url.path == "/completion"
             requests.append(payload)
             assert payload["id_slot"] == 1
             assert payload["cache_prompt"] is True
             if payload["n_predict"] == 0:
                 assert payload["prompt"] == INTENT_PREFIX
                 return httpx.Response(200, json={})
-            assert payload["temperature"] == 0
+            assert payload["n_probs"] == 2
+            assert payload["logit_bias"] == [[10, 100], [20, 100]]
             assert payload["grammar"] == 'root ::= "end" | "continue"'
             assert payload["prompt"].startswith(INTENT_PREFIX)
             dialogue = payload["prompt"][len(INTENT_PREFIX):].split("<|im_end|>", 1)[0]
             assert json.loads(dialogue) == {
                 "AI": "ほかにありますか？", "user": "大丈夫です",
             }
-            return httpx.Response(200, json={"content": output, "truncated": False})
+            body = {"truncated": False}
+            if probability is not None:
+                body["completion_probabilities"] = [{"top_probs": [
+                    {"id": 10, "prob": probability}, {"id": 20, "prob": 1 - probability},
+                ]}]
+            return httpx.Response(200, json=body)
 
         llama = Llama(transport=httpx.MockTransport(handler))
         inference = Inference(None, None, llama)
         try:
             intent = await inference.classify_intent("ほかにありますか？", "大丈夫です", 1)
             assert intent == expected
-            assert [payload["n_predict"] for payload in requests] == [0, 3]
+            assert [payload["n_predict"] for payload in requests] == [0, 1]
         finally:
             inference.close()
             await llama.http.aclose()

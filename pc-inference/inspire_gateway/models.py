@@ -202,6 +202,7 @@ def _parse_stream_chunk(
 REPLY_SLOT = 0
 INTENT_SLOT = 1
 INTENT_TIMEOUT_SECS = 1.5
+INTENT_END_THRESHOLD = 0.999877
 INTENT_INSTRUCTION = (
     "相談をここで締める返答だけend。明確な別れ・締めのお礼・終了指示もend。"
     "質問、相づち、話題への回答、引用、未確定の意向はcontinue。"
@@ -215,6 +216,7 @@ class Llama:
         self.benchmark = is_llm_benchmark()
         self.fixed_prompt: str | None = None
         self.has_intent_cache = False
+        self.intent_token_ids: dict[str, int] = {}
         self.http = httpx.AsyncClient(
             base_url=base_url, timeout=15, trust_env=False, transport=transport,
         )
@@ -249,6 +251,18 @@ class Llama:
         self.has_intent_cache = True
 
     async def classify_intent(self, previous_reply: str, utterance: str) -> str:
+        end_probability = await self.intent_end_probability(previous_reply, utterance)
+        return "end" if end_probability >= INTENT_END_THRESHOLD else "continue"
+
+    async def intent_end_probability(self, previous_reply: str, utterance: str) -> float:
+        if not self.intent_token_ids:
+            token_ids = {}
+            for label in ("end", "continue"):
+                response = await self.http.post("/tokenize", json={"content": label})
+                response.raise_for_status()
+                token_id, = response.json()["tokens"]
+                token_ids[label] = token_id
+            self.intent_token_ids = token_ids
         if not self.has_intent_cache:
             await self._prime_intent()
         dialogue = json.dumps(
@@ -256,15 +270,26 @@ class Llama:
         ).replace("<", r"\u003c")
         response = await self.http.post("/completion", json={
             "prompt": f"{INTENT_PREFIX}{dialogue}<|im_end|>\n<|im_start|>assistant\n",
-            "n_predict": 3, "temperature": 0, "grammar": 'root ::= "end" | "continue"',
+            "n_predict": 1, "temperature": 1, "grammar": 'root ::= "end" | "continue"',
+            "n_probs": 2, "post_sampling_probs": True, "top_k": 2, "samplers": ["top_k"],
+            # Raise both labels by the same amount without changing their odds.
+            "logit_bias": [[token_id, 100] for token_id in self.intent_token_ids.values()],
             "cache_prompt": True, "id_slot": INTENT_SLOT,
         })
         response.raise_for_status()
         payload = response.json()
-        intent = payload["content"]
-        if intent not in ("end", "continue") or payload["truncated"]:
-            raise ValueError("Unexpected llama-server intent.")
-        return intent
+        if payload["truncated"]:
+            raise ValueError("Truncated llama-server intent.")
+        candidates = payload["completion_probabilities"][0]["top_probs"]
+        probabilities = {entry["id"]: entry["prob"] for entry in candidates}
+        end_probability = probabilities[self.intent_token_ids["end"]]
+        continue_probability = probabilities[self.intent_token_ids["continue"]]
+        if not (0 <= end_probability <= 1 and 0 <= continue_probability <= 1):
+            raise ValueError("Invalid llama-server intent probabilities.")
+        total_probability = end_probability + continue_probability
+        if total_probability == 0:
+            raise ValueError("Missing llama-server intent probabilities.")
+        return end_probability / total_probability
 
     async def __call__(self, messages: list[dict[str, str]], *, on_first_text=None) -> Completion:
         return await self._stream_completion({

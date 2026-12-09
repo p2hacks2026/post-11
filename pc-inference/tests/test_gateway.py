@@ -221,15 +221,19 @@ def test_displayed_logs_metadata_only_once(gateway):
     assert "private upstream content" not in json.dumps(turn)
 
 
-@pytest.mark.parametrize(("text", "answer", "block", "expected"), [
-    ("候補はこれです", "continue", False, "continue"),
-    ("以上です", "end", False, "end"),
-    ("大丈夫です", "continue", False, "continue"),
-    ("終了", None, False, "end"),
-    ("終了", None, True, "end"),
-    ("……", "end", False, "empty"),
+@pytest.mark.parametrize("gateway", [True], indirect=True)
+@pytest.mark.parametrize(("text", "answer", "block", "expected", "intent_source"), [
+    ("候補はこれです", "continue", False, "continue", "llm"),
+    ("以上です", "end", False, "end", "llm"),
+    ("終了", "continue", False, "end", "rule"),
+    ("Finish", "continue", False, "end", "rule"),
+    ("候補はこれです", None, False, "continue", "fallback"),
+    ("候補はこれです", None, True, "continue", "fallback"),
+    ("……", "end", False, "empty", "rule"),
 ])
-def test_transcript_intent_and_previous_reply(gateway, monkeypatch, text, answer, block, expected):
+def test_transcript_intent_and_previous_reply(
+    gateway, monkeypatch, text, answer, block, expected, intent_source,
+):
     client, llm, _, _, _ = gateway
     llm.completion = Completion("これは別の案です。", "stop")
     llm.transcript = text
@@ -252,10 +256,13 @@ def test_transcript_intent_and_previous_reply(gateway, monkeypatch, text, answer
         transcript = socket.receive_json()
         assert set(transcript) == {"type", "job_id", "turn_id", "text", "intent", "timings"}
         assert transcript["intent"] == expected
-        if text == "……":
+        if intent_source == "rule":
             assert llm.intent_inputs == []
         else:
             assert llm.intent_inputs == [(reply["text"], text)]
+    turns = client.get("/debug/turns").json()["turns"]
+    turn, = [turn for turn in turns if turn["turn_id"] == 2]
+    assert turn["transcript"]["intent_source"] == intent_source
 
 
 @pytest.mark.parametrize(("gateway", "opt_in"), [(False, True), (True, False), (True, True)], indirect=["gateway"])

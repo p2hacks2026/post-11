@@ -225,7 +225,7 @@ class Consultation:
         intent_started_at = time.perf_counter()
         intent = classify(text)
         intent_source = "rule"
-        if intent != "empty":
+        if intent == "continue":
             remaining_secs = expires_at - intent_started_at - TRANSCRIPT_SEND_MARGIN_SECS
             llm_intent = await self.inference.classify_intent(
                 self.previous_reply, text, remaining_secs,
