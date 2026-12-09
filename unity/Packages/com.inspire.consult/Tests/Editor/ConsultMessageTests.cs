@@ -1,4 +1,6 @@
 using System;
+using System.Reflection;
+using Inspire.Consult.Inference;
 using Inspire.Consult.Protocol;
 using NUnit.Framework;
 
@@ -242,6 +244,134 @@ namespace Inspire.Consult.Tests.Editor
             Assert.That(ConsultMessageSerializer.TryDeserialize("{\"foo\":1}", out _, out _), Is.False);
             Assert.That(ConsultMessageSerializer.TryDeserialize("{\"type\":\"unknown_msg\"}", out _, out _), Is.False);
             Assert.Throws<FormatException>(() => ConsultMessageSerializer.Deserialize("{\"type\":\"unknown_msg\"}"));
+        }
+
+        [Test]
+        public void Hello_DebugFalse_OmitsDebugFieldAndMatchesLegacyJsonBytes()
+        {
+            var withContext = new HelloMessage
+            {
+                v = 1,
+                session_id = "sess-1",
+                consent = new ConsentPayload { mic = true, send_to_pc = true },
+                sample_rate = 16000,
+                work_context = "作業中",
+                debug = false
+            };
+
+            var withContextJson = ConsultMessageSerializer.Serialize(withContext);
+            Assert.That(withContextJson, Does.Not.Contain("debug"));
+            Assert.That(
+                withContextJson,
+                Is.EqualTo("{\"type\":\"hello\",\"v\":1,\"session_id\":\"sess-1\",\"consent\":{\"mic\":true,\"send_to_pc\":true},\"sample_rate\":16000,\"work_context\":\"作業中\"}"));
+
+            var withoutContext = new HelloMessage
+            {
+                v = 1,
+                session_id = "sess-2",
+                consent = new ConsentPayload { mic = true, send_to_pc = true },
+                sample_rate = 16000,
+                work_context = null,
+                debug = false
+            };
+
+            var withoutContextJson = ConsultMessageSerializer.Serialize(withoutContext);
+            Assert.That(withoutContextJson, Does.Not.Contain("debug"));
+            Assert.That(withoutContextJson, Does.Not.Contain("work_context"));
+            Assert.That(
+                withoutContextJson,
+                Is.EqualTo("{\"type\":\"hello\",\"v\":1,\"session_id\":\"sess-2\",\"consent\":{\"mic\":true,\"send_to_pc\":true},\"sample_rate\":16000}"));
+
+            var debugEnabled = new HelloMessage
+            {
+                v = 1,
+                session_id = "sess-3",
+                consent = new ConsentPayload { mic = true, send_to_pc = true },
+                sample_rate = 16000,
+                work_context = null,
+                debug = true
+            };
+
+            var debugJson = ConsultMessageSerializer.Serialize(debugEnabled);
+            Assert.That(debugJson, Does.Contain("\"debug\":true"));
+            Assert.That(debugJson, Does.Not.Contain("work_context"));
+        }
+
+        [Test]
+        public void DebugMessage_DeserializesFullPayloadAndNullOptionalFields()
+        {
+            var fullJson =
+                "{\"type\":\"debug\",\"job_id\":\"j2\",\"turn_id\":3," +
+                "\"input\":[{\"role\":\"user\",\"content\":\"迷っている\"},{\"role\":\"assistant\",\"content\":\"どこが気になる？\"}]," +
+                "\"raw_output\":\"まずは小さく試してみるのはどう？\",\"finish_reason\":\"stop\"," +
+                "\"verdict\":\"accepted\",\"reason\":null,\"llm_ms\":512.3,\"cached_tokens\":357}";
+
+            var parsed = ConsultMessageSerializer.Deserialize(fullJson) as DebugMessage;
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed.type, Is.EqualTo(ConsultMessageTypes.Debug));
+            Assert.That(parsed.job_id, Is.EqualTo("j2"));
+            Assert.That(parsed.turn_id, Is.EqualTo(3));
+            Assert.That(parsed.input, Is.Not.Null);
+            Assert.That(parsed.input.Length, Is.EqualTo(2));
+            Assert.That(parsed.input[0].role, Is.EqualTo("user"));
+            Assert.That(parsed.input[0].content, Is.EqualTo("迷っている"));
+            Assert.That(parsed.input[1].role, Is.EqualTo("assistant"));
+            Assert.That(parsed.input[1].content, Is.EqualTo("どこが気になる？"));
+            Assert.That(parsed.raw_output, Is.EqualTo("まずは小さく試してみるのはどう？"));
+            Assert.That(parsed.finish_reason, Is.EqualTo("stop"));
+            Assert.That(parsed.verdict, Is.EqualTo(ConsultDebugVerdicts.Accepted));
+            Assert.That(parsed.reason, Is.Null);
+            Assert.That(parsed.llm_ms, Is.EqualTo(512.3).Within(0.01));
+            Assert.That(parsed.has_cached_tokens, Is.True);
+            Assert.That(parsed.CachedTokens, Is.EqualTo(357));
+
+            var fallbackJson =
+                "{\"type\":\"debug\",\"job_id\":\"j3\",\"turn_id\":4,\"input\":[]," +
+                "\"raw_output\":\"あ\",\"finish_reason\":\"length\"," +
+                "\"verdict\":\"fallback\",\"reason\":\"too_short\",\"llm_ms\":88.5,\"cached_tokens\":null}";
+
+            var parsedFallback = ConsultMessageSerializer.Deserialize(fallbackJson) as DebugMessage;
+            Assert.That(parsedFallback, Is.Not.Null);
+            Assert.That(parsedFallback.verdict, Is.EqualTo(ConsultDebugVerdicts.Fallback));
+            Assert.That(parsedFallback.reason, Is.EqualTo("too_short"));
+            Assert.That(parsedFallback.has_cached_tokens, Is.False);
+            Assert.That(parsedFallback.CachedTokens, Is.Null);
+        }
+
+        [Test]
+        public void PcGatewayInference_DispatchesDebugEventAndIgnoresUnknownTypeWithoutError()
+        {
+            using var gateway = new PcGatewayInference();
+            DebugMessage receivedDebug = null;
+            double receivedAt = -1;
+            var errorCount = 0;
+            var disconnectedCount = 0;
+
+            gateway.OnDebug += (msg, ts) =>
+            {
+                receivedDebug = msg;
+                receivedAt = ts;
+            };
+            gateway.OnError += (_, __) => errorCount++;
+            gateway.OnDisconnected += _ => disconnectedCount++;
+
+            var dispatch = typeof(PcGatewayInference).GetMethod(
+                "DispatchDecodedMessage",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(dispatch, Is.Not.Null);
+
+            var debugJson =
+                "{\"type\":\"debug\",\"job_id\":\"j2\",\"turn_id\":1,\"input\":[{\"role\":\"user\",\"content\":\"test\"}]," +
+                "\"raw_output\":\"raw\",\"finish_reason\":\"stop\",\"verdict\":\"accepted\",\"reason\":null,\"llm_ms\":120.5,\"cached_tokens\":null}";
+            Assert.DoesNotThrow(() => dispatch.Invoke(gateway, new object[] { debugJson, 2345.0 }));
+            Assert.That(receivedDebug, Is.Not.Null);
+            Assert.That(receivedDebug.job_id, Is.EqualTo("j2"));
+            Assert.That(receivedDebug.CachedTokens, Is.Null);
+            Assert.That(receivedAt, Is.EqualTo(2345.0));
+
+            Assert.DoesNotThrow(() => dispatch.Invoke(gateway, new object[] { "{\"type\":\"future_frame\",\"foo\":1}", 2350.0 }));
+            Assert.That(errorCount, Is.EqualTo(0));
+            Assert.That(disconnectedCount, Is.EqualTo(0));
         }
     }
 }

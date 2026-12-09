@@ -47,6 +47,7 @@ namespace Inspire.Consult.Inference
         private bool _isClosing;
         private double _sessionStartMs;
         private bool _speechScheduledForCurrentTurn;
+        private bool _debugEnabled;
 
         public bool IsConnected => _isConnected;
         public bool IsClosing => _isClosing;
@@ -67,6 +68,7 @@ namespace Inspire.Consult.Inference
         public event Action<UtteranceFinalMessage, double> OnUtteranceFinal;
         public event Action<TranscriptMessage, double> OnTranscript;
         public event Action<ReplyMessage, double> OnReply;
+        public event Action<DebugMessage, double> OnDebug;
         public event Action<ErrorMessage, double> OnError;
         public event Action<PongMessage, double> OnPong;
         public event Action<string> OnConnectionFailed;
@@ -145,6 +147,7 @@ namespace Inspire.Consult.Inference
             _scriptIndex = 0;
             _isClosing = false;
             _speechScheduledForCurrentTurn = false;
+            _debugEnabled = hello.debug;
             _sentMessages.Add(hello);
 
             var connId = _connectionId;
@@ -321,6 +324,11 @@ namespace Inspire.Consult.Inference
                 _scriptIndex++;
                 _speechScheduledForCurrentTurn = false;
                 OnReply?.Invoke(reply, now);
+
+                if (_debugEnabled)
+                {
+                    OnDebug?.Invoke(CreateFakeDebugMessage(message, replyText, turn.fallback), now);
+                }
 
                 if (AutoSimulateSpeech)
                 {
@@ -521,6 +529,49 @@ namespace Inspire.Consult.Inference
         private void Schedule(int connId, double delayMs, Action action)
         {
             _scheduled.Add(new ScheduledAction(connId, _clock.NowMs + Math.Max(0, delayMs), action));
+        }
+
+        private DebugMessage CreateFakeDebugMessage(GenerateMessage generate, string replyText, bool fallback)
+        {
+            var inputs = new List<DebugInputEntry>();
+            if (generate.context?.history != null)
+            {
+                for (var i = 0; i < generate.context.history.Length; i++)
+                {
+                    var entry = generate.context.history[i];
+                    if (entry != null)
+                    {
+                        inputs.Add(new DebugInputEntry
+                        {
+                            role = entry.role,
+                            content = entry.text
+                        });
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(generate.context?.utterance))
+            {
+                inputs.Add(new DebugInputEntry
+                {
+                    role = ConsultRoles.User,
+                    content = generate.context.utterance
+                });
+            }
+
+            return new DebugMessage
+            {
+                job_id = generate.job_id,
+                turn_id = generate.turn_id,
+                input = inputs.ToArray(),
+                raw_output = replyText,
+                finish_reason = "stop",
+                verdict = fallback ? ConsultDebugVerdicts.Fallback : ConsultDebugVerdicts.Accepted,
+                reason = fallback ? "too_short" : null,
+                llm_ms = GenerateDelayMs,
+                cached_tokens = 0,
+                has_cached_tokens = false
+            };
         }
     }
 }

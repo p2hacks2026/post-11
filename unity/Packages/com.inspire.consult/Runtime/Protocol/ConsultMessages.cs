@@ -19,6 +19,7 @@ namespace Inspire.Consult.Protocol
         public const string UtteranceFinal = "utterance_final";
         public const string Transcript = "transcript";
         public const string Reply = "reply";
+        public const string Debug = "debug";
         public const string Error = "error";
         public const string Pong = "pong";
     }
@@ -54,6 +55,12 @@ namespace Inspire.Consult.Protocol
         public const string User = "user";
     }
 
+    public static class ConsultDebugVerdicts
+    {
+        public const string Accepted = "accepted";
+        public const string Fallback = "fallback";
+    }
+
     [Serializable]
     public abstract class ConsultMessage
     {
@@ -75,6 +82,7 @@ namespace Inspire.Consult.Protocol
         public ConsentPayload consent;
         public int sample_rate = 16000;
         public string work_context;
+        public bool debug;
 
         public HelloMessage()
         {
@@ -257,6 +265,37 @@ namespace Inspire.Consult.Protocol
         public ReplyMessage()
         {
             type = ConsultMessageTypes.Reply;
+        }
+    }
+
+    [Serializable]
+    public sealed class DebugInputEntry
+    {
+        public string role;
+        public string content;
+    }
+
+    [Serializable]
+    public sealed class DebugMessage : ConsultMessage
+    {
+        public string job_id;
+        public int turn_id;
+        public DebugInputEntry[] input;
+        public string raw_output;
+        public string finish_reason;
+        public string verdict;
+        public string reason;
+        public double llm_ms;
+        public int cached_tokens;
+
+        [NonSerialized]
+        public bool has_cached_tokens;
+
+        public int? CachedTokens => has_cached_tokens ? cached_tokens : (int?)null;
+
+        public DebugMessage()
+        {
+            type = ConsultMessageTypes.Debug;
         }
     }
 

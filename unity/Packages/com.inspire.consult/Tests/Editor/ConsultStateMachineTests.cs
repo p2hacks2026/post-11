@@ -738,6 +738,71 @@ namespace Inspire.Consult.Tests.Editor
             Assert.That(_sm.State, Is.EqualTo(ConsultState.Idle));
         }
 
+        [Test]
+        public void DebugConfig_DefaultFalseAndTruePopulatesHelloAndLatestDebugSnapshot()
+        {
+            Assert.That(_config.DebugEnabled, Is.False);
+
+            _sm.GrantConsent(mic: true, sendToPc: true);
+            _sm.OpenConsult();
+            var defaultHello = _inference.SentMessages.OfType<HelloMessage>().Single();
+            Assert.That(defaultHello.debug, Is.False);
+            _sm.CloseConsult();
+
+            _config.DebugEnabled = true;
+            _sm.OpenConsult();
+            var debugHello = _inference.SentMessages.OfType<HelloMessage>().Last();
+            Assert.That(debugHello.debug, Is.True);
+            _inference.RaiseReady(_sm.SessionId, _clock.NowMs);
+
+            // Empty transcript shows (空)
+            _inference.RaiseUtteranceFinal("u-empty", 0, 100, _clock.NowMs);
+            var trEmpty = _inference.SentMessages.OfType<TranscribeMessage>().Last();
+            _inference.RaiseTranscript(trEmpty.job_id, 1, "", ConsultIntents.Empty, _clock.NowMs);
+            Assert.That(_sm.LatestDebugSnapshot.FormatDisplayText(), Does.Contain("認識：（空）（empty）"));
+
+            // Continue turn receives reply, debug, and display metrics
+            _inference.RaiseUtteranceFinal("u2", 100, 600, _clock.NowMs);
+            var tr2 = _inference.SentMessages.OfType<TranscribeMessage>().Last();
+            _inference.RaiseTranscript(tr2.job_id, 2, "配色で迷っています", ConsultIntents.Continue, _clock.NowMs);
+            var gen2 = _inference.SentMessages.OfType<GenerateMessage>().Last();
+            _inference.RaiseReply(gen2.job_id, 2, "どの色が一番近い？", fallback: false, _clock.NowMs);
+            _inference.RaiseDebug(new DebugMessage
+            {
+                job_id = gen2.job_id,
+                turn_id = 2,
+                input = new[]
+                {
+                    new DebugInputEntry { role = ConsultRoles.User, content = "古い1" },
+                    new DebugInputEntry { role = ConsultRoles.Assistant, content = "古い2" },
+                    new DebugInputEntry { role = ConsultRoles.User, content = "直近3" },
+                    new DebugInputEntry { role = ConsultRoles.Assistant, content = "直近4" },
+                    new DebugInputEntry { role = ConsultRoles.User, content = "直近5" }
+                },
+                raw_output = "生の返事",
+                finish_reason = "stop",
+                verdict = ConsultDebugVerdicts.Fallback,
+                reason = "too_long",
+                llm_ms = 512.3,
+                cached_tokens = 357,
+                has_cached_tokens = true
+            }, _clock.NowMs);
+
+            _clock.Advance(20);
+            _displayTracker.CompleteAll();
+
+            var display = _sm.LatestDebugSnapshot.FormatDisplayText();
+            Assert.That(display, Does.Contain("認識：「配色で迷っています」（continue）"));
+            Assert.That(display, Does.Not.Contain("古い1"));
+            Assert.That(display, Does.Contain("AI：古い2"));
+            Assert.That(display, Does.Contain("あなた：直近3"));
+            Assert.That(display, Does.Contain("AI：直近4"));
+            Assert.That(display, Does.Contain("あなた：直近5"));
+            Assert.That(display, Does.Contain("出力：「生の返事」"));
+            Assert.That(display, Does.Contain("判定：定型文（too_long）"));
+            Assert.That(display, Does.Contain("時間：認識 390 ms／生成 512 ms／合計 1425 ms"));
+        }
+
         private void StartAndReachListening()
         {
             _sm.GrantConsent(mic: true, sendToPc: true);
