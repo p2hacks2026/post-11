@@ -68,6 +68,8 @@ namespace KomariAR
         int m_Marker;
         int m_ReactionCount;
         bool m_TestMode;
+        bool m_LeftDropped;
+        bool m_RightDropped;
         CheekRestHand m_LastFired;
         string m_LastOutcome = string.Empty;
 
@@ -108,6 +110,7 @@ namespace KomariAR
                     m_ReactionLabel.text = string.Empty;
             }
 
+            WatchTracking();
             if (now < m_NextTick)
                 return;
             m_NextTick += m_IntervalSeconds;
@@ -144,6 +147,12 @@ namespace KomariAR
                 Left = ReadHand(Handedness.Left),
                 Right = ReadHand(Handedness.Right),
             };
+
+            // 前回の判定から、手首か手のひらが一瞬でも取れなかったか。
+            frame.Left.Sample.Interrupted = frame.Left.Sample.IsTracked && m_LeftDropped;
+            frame.Right.Sample.Interrupted = frame.Right.Sample.IsTracked && m_RightDropped;
+            m_LeftDropped = false;
+            m_RightDropped = false;
 
             var fired = m_Detector.Update(now, frame.Head, frame.Left.Sample, frame.Right.Sample);
             frame.Left.Status = m_Detector.Left;
@@ -249,6 +258,29 @@ namespace KomariAR
             frame.RingBase = WorldPositionOrNaN(hand, XRHandJointID.RingProximal, space);
             frame.LittleBase = WorldPositionOrNaN(hand, XRHandJointID.LittleProximal, space);
             return frame;
+        }
+
+        /// <summary>
+        /// 判定は 0.1 秒ごとなので、そのあいだに手が一瞬消えて戻ると判定からは見えない。
+        /// 毎フレーム見て、一度でも手首か手のひらが取れなかったら覚えておく。
+        /// </summary>
+        void WatchTracking()
+        {
+            if (m_Hands == null || !m_Hands.running)
+                FindSubsystem();
+            if (m_Hands == null)
+                return;
+            if (!HasWristAndPalm(m_Hands.leftHand))
+                m_LeftDropped = true;
+            if (!HasWristAndPalm(m_Hands.rightHand))
+                m_RightDropped = true;
+        }
+
+        static bool HasWristAndPalm(XRHand hand)
+        {
+            return hand.isTracked
+                && hand.GetJoint(XRHandJointID.Wrist).TryGetPose(out _)
+                && hand.GetJoint(XRHandJointID.Palm).TryGetPose(out _);
         }
 
         void FindSubsystem()
