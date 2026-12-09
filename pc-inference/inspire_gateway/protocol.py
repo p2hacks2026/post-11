@@ -25,6 +25,7 @@ class Hello(Message):
     consent: Consent = Field(default_factory=Consent)
     sample_rate: Annotated[int, Field(ge=16000, le=16000)]
     work_context: Annotated[str, StringConstraints(max_length=200)] = ""
+    debug: bool = False
 
     def model_post_init(self, _context):
         UUID(self.session_id)

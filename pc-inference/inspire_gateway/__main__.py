@@ -1,4 +1,5 @@
 """Start both services and own the llama-server subprocess lifetime."""
+import argparse
 import signal
 import socket
 import subprocess
@@ -27,6 +28,9 @@ def llama_args(port: int) -> list[str]:
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--debug", action="store_true")
+    args = parser.parse_args()
     # Uvicorn re-raises Windows console signals after shutdown. Convert
     # Ctrl+Break to a Python interrupt so the subprocess cleanup still runs.
     signal.signal(signal.SIGBREAK, signal.default_int_handler)
@@ -36,7 +40,9 @@ def main():
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     try:
-        uvicorn.run(create_app(), host="127.0.0.1", port=8765,
+        if args.debug:
+            print("デバッグ画面: http://127.0.0.1:8765/debug", flush=True)
+        uvicorn.run(create_app(debug=args.debug), host="127.0.0.1", port=8765,
                     ws="websockets-sansio", access_log=False)
     finally:
         if llama.poll() is None:

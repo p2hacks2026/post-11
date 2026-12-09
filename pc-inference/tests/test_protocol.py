@@ -6,6 +6,7 @@ import pytest
 
 from inspire_gateway.language import (
     FALLBACK, MAX_PROMPT_CHARS, SHOTS, SYSTEM, classify, make_prompt, validate_reply,
+    validate_reply_with_reason,
 )
 from inspire_gateway.protocol import CLIENT_MESSAGE, Context
 
@@ -23,6 +24,7 @@ CONTEXT = {"work_context": "", "history": [], "utterance": "相談です"}
     (HELLO, {"sample_rate": 48000}),
     (HELLO, {"session_id": "not-guid"}),
     (HELLO, {"work_context": "あ" * 201}),
+    (HELLO, {"debug": "true"}),
     ({"type": "transcribe", **JOB, "utterance_ids": ["u1"]}, {"utterance_ids": []}),
     ({"type": "transcribe", **JOB, "utterance_ids": ["u1"]}, {"deadline_ms": -1}),
     ({"type": "generate", **JOB, "context": CONTEXT}, {"turn_id": 0}),
@@ -66,26 +68,27 @@ def test_intent(utterance, intent):
     assert classify(utterance) == intent
 
 
-@pytest.mark.parametrize(("output", "expected"), [
-    ("  最初の一文。 \n次の文。", ("最初の一文。", False)),
-    ("最初の文。\r\n次の文。", ("最初の文。", False)),
-    ("あ" * 80, ("あ" * 80, False)),
-    ("あ" * 81, (FALLBACK, True)),
-    ("了解！" + "あ" * 80 + "。", ("了解！", False)),
-    ("\n有効な長さ", (FALLBACK, True)),
-    ("あ", (FALLBACK, True)),
-    (" ", (FALLBACK, True)),
-    ("まだ途中", ("まだ途中", False)),
-    ("迷って います？", (FALLBACK, True)),
-    ("迷っています。\u200b😊\ue000", (FALLBACK, True)),
-    ("😊😊！？", (FALLBACK, True)),
-    ("\u200b\ufeff！", (FALLBACK, True)),
-    ("ＡＩ： Ａ案がいいよ。", ("Ａ案がいいよ。", False)),
-    ("AI ： Ａ案がいいよ。", ("Ａ案がいいよ。", False)),
-    ("相手 : いいと思うよ。", ("いいと思うよ。", False)),
+@pytest.mark.parametrize(("output", "reply", "reason"), [
+    ("  最初の一文。 \n次の文。", "最初の一文。", None),
+    ("最初の文。\r\n次の文。", "最初の文。", None),
+    ("あ" * 80, "あ" * 80, None),
+    ("あ" * 81, FALLBACK, "too_long"),
+    ("了解！" + "あ" * 80 + "。", "了解！", None),
+    ("\n有効な長さ", FALLBACK, "too_short"),
+    ("あ", FALLBACK, "too_short"),
+    (" ", FALLBACK, "too_short"),
+    ("まだ途中", "まだ途中", None),
+    ("迷って います？", FALLBACK, "echo"),
+    ("迷っています。\u200b😊\ue000", FALLBACK, "echo"),
+    ("😊😊！？", FALLBACK, "no_text"),
+    ("\u200b\ufeff！", FALLBACK, "no_text"),
+    ("ＡＩ： Ａ案がいいよ。", "Ａ案がいいよ。", None),
+    ("AI ： Ａ案がいいよ。", "Ａ案がいいよ。", None),
+    ("相手 : いいと思うよ。", "いいと思うよ。", None),
 ])
-def test_reply_validation(output, expected):
-    assert validate_reply(output, "迷っています。", "stop") == expected
+def test_reply_validation(output, reply, reason):
+    assert validate_reply(output, "迷っています。", "stop") == (reply, reason is not None)
+    assert validate_reply_with_reason(output, "迷っています。", "stop") == (reply, reason)
 
 
 @pytest.mark.parametrize("line_break", ["\u2028", "\x85", "\v", "\f"])
@@ -94,13 +97,14 @@ def test_reply_stops_at_unicode_line_break(line_break):
     assert validate_reply(output, "迷っています。", "stop") == ("最初の行。", False)
 
 
-@pytest.mark.parametrize(("output", "expected"), [
-    ("それは大変だったね。でも、ここまで来たら", ("それは大変だったね。", False)),
-    ("大変だったね。休もう！それから", ("大変だったね。休もう！", False)),
-    ("ここまで来たら", (FALLBACK, True)),
+@pytest.mark.parametrize(("output", "reply", "reason"), [
+    ("それは大変だったね。でも、ここまで来たら", "それは大変だったね。", None),
+    ("大変だったね。休もう！それから", "大変だったね。休もう！", None),
+    ("ここまで来たら", FALLBACK, "truncated"),
 ])
-def test_reply_at_token_limit_discards_incomplete_sentences(output, expected):
-    assert validate_reply(output, "迷っています。", "length") == expected
+def test_reply_at_token_limit_discards_incomplete_sentences(output, reply, reason):
+    assert validate_reply(output, "迷っています。", "length") == (reply, reason is not None)
+    assert validate_reply_with_reason(output, "迷っています。", "length") == (reply, reason)
 
 
 @pytest.mark.parametrize("label", ["相手", "あなた", "AI", "アシスタント", "本人", "ユーザー", "相談相手"])

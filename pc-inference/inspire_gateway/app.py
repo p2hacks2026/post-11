@@ -8,6 +8,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import httpx
 import numpy as np
 
+from .debug import DebugTurns, add_debug_routes, allows_websocket
 from .metrics import append_metric
 from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
 from .resources import local_only
@@ -16,7 +17,9 @@ from .session import Consultation
 LOGGER = logging.getLogger(__name__)
 
 
-def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
+def create_app(
+    inference: Inference | None = None, metrics_dir=None, *, debug: bool = False, port: int = 8765,
+) -> FastAPI:
     models = dict.fromkeys(("vad", "asr"), inference is not None)
     ready_inference = inference
 
@@ -62,6 +65,9 @@ def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
             await llama.http.aclose()
 
     app = FastAPI(lifespan=lifespan)
+    debug_turns = DebugTurns() if debug else None
+    if debug_turns is not None:
+        add_debug_routes(app, debug_turns, port)
 
     @app.get("/health")
     async def health():
@@ -70,9 +76,12 @@ def create_app(inference: Inference | None = None, metrics_dir=None) -> FastAPI:
 
     @app.websocket("/v1/consult")
     async def consult(websocket: WebSocket):
+        if not allows_websocket(websocket, port):
+            await websocket.close(code=1008)
+            return
         record_metric = partial(append_metric, metrics_dir or local_only() / "metrics")
         try:
-            await Consultation(websocket, ready_inference, record_metric).run()
+            await Consultation(websocket, ready_inference, record_metric, debug_turns).run()
         except WebSocketDisconnect:
             pass
 

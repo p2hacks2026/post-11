@@ -1,5 +1,8 @@
 import asyncio
+from base64 import b64encode
+from hashlib import sha256
 import json
+import re
 from threading import Event
 
 from fastapi.testclient import TestClient
@@ -8,11 +11,13 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from inspire_gateway.app import create_app
-from inspire_gateway.language import FALLBACK
+from inspire_gateway.debug import DebugTurns, MAX_DEBUG_TURNS
+from inspire_gateway.language import FALLBACK, FIXED_MESSAGE_COUNT
 from inspire_gateway.models import Completion, Inference, Segment, VadFrame
 from test_protocol import CONTEXT, HELLO, JOB
 
-URL = "/v1/consult"
+URL = "ws://127.0.0.1:18765/v1/consult"
+DEBUG_BASE = "http://127.0.0.1:18765"
 
 
 class StubVad:
@@ -34,6 +39,7 @@ class StubLlm:
         self.cancelled = Event()
         self.primed = Event()
         self.block = False
+        self.completion = None
 
     async def __call__(self, _prompt):
         self.started.set()
@@ -42,29 +48,33 @@ class StubLlm:
                 await asyncio.Future()
             finally:
                 self.cancelled.set()
-        raise RuntimeError("private upstream content")
+        if self.completion is None:
+            raise RuntimeError("private upstream content")
+        return self.completion
 
     async def prime(self):
         self.primed.set()
 
 
 @pytest.fixture
-def gateway(tmp_path):
+def gateway(tmp_path, request):
     llm = StubLlm()
     asr_started = Event()
+    debug_enabled = getattr(request, "param", False)
 
     def decode(_samples):
         asr_started.set()
         return "本文を保存しないでください。"
 
     inference = Inference(StubVad, decode, llm)
-    with TestClient(create_app(inference, tmp_path)) as client:
-        yield client, llm, asr_started, tmp_path
+    app = create_app(inference, tmp_path, debug=debug_enabled, port=18765)
+    with TestClient(app, base_url=DEBUG_BASE) as client:
+        yield client, llm, asr_started, tmp_path, debug_enabled
     inference.close()
 
 
-def hello(socket):
-    socket.send_json(HELLO)
+def hello(socket, **options):
+    socket.send_json({**HELLO, **options})
     assert socket.receive_json() == {"type": "ready", "session_id": HELLO["session_id"], "server_ms": 0}
 
 
@@ -101,11 +111,12 @@ def test_health_ping_and_unknown_utterance(gateway):
 
 
 @pytest.mark.parametrize("close_action", ["cancel", "disconnect", "bye"])
+@pytest.mark.parametrize("gateway", [True], indirect=True)
 def test_running_job_is_cancelled(gateway, close_action):
     client, llm, *_ = gateway
     llm.block = True
     with client.websocket_connect(URL) as socket:
-        hello(socket)
+        hello(socket, debug=True)
         generate(socket)
         assert llm.started.wait(2)
         if close_action == "cancel":
@@ -121,22 +132,26 @@ def test_running_job_is_cancelled(gateway, close_action):
     assert llm.primed.wait(2)
 
 
+@pytest.mark.parametrize("gateway", [True], indirect=True)
 def test_expired_job_reports_only_error(gateway):
     client, llm, *_ = gateway
     llm.block = True
     with client.websocket_connect(URL) as socket:
-        hello(socket)
+        hello(socket, debug=True)
         generate(socket, deadline_ms=50)
         assert socket.receive_json()["code"] == "deadline_exceeded"
         socket.send_json({"type": "ping", "client_ms": 0})
         assert socket.receive_json()["type"] == "pong"
         assert llm.cancelled.wait(2)
+        turn, = client.get("/debug/turns").json()["turns"]
+        assert turn["errors"] == [{"job_id": JOB["job_id"], "code": "deadline_exceeded"}]
 
 
+@pytest.mark.parametrize("gateway", [True], indirect=True)
 def test_displayed_logs_metadata_only_once(gateway):
-    client, _llm, asr_started, metrics_dir = gateway
+    client, _llm, asr_started, metrics_dir, _debug = gateway
     with client.websocket_connect(URL) as socket:
-        hello(socket)
+        hello(socket, debug=True)
         socket.send_bytes(bytes(10 * 1024))
         assert socket.receive_json()["type"] == "speech_start"
         assert asr_started.wait(2)
@@ -155,6 +170,11 @@ def test_displayed_logs_metadata_only_once(gateway):
         assert reply["type"] == "reply"
         assert reply["text"] == FALLBACK
         assert reply["fallback"] is True
+        debug_frame = socket.receive_json()
+        assert debug_frame["verdict"] == "fallback"
+        assert debug_frame["reason"] == debug_frame["finish_reason"] == "error"
+        assert debug_frame["raw_output"] == ""
+        first = client.get("/debug/turns").json()
         displayed = {"type": "displayed", **JOB, "received_to_displayed_ms": 20, "rtt_ms": 12}
         socket.send_json(displayed)
         socket.send_json(displayed)
@@ -172,6 +192,73 @@ def test_displayed_logs_metadata_only_once(gateway):
     assert row["prompt_chars"] == len(CONTEXT["utterance"])
     assert row["rtt_ms"] == 12
     assert row["displayed_est"] == reply["timings"]["sent"] + 26
+    updates = client.get("/debug/turns", params={"after": first["cursor"]}).json()
+    turn, = updates["turns"]
+    assert turn["number"] == first["turns"][0]["number"]
+    assert turn["total_ms"] == row["total_ms"]
+    assert turn["transcript"] == {
+        "job_id": "asr", "text": transcript["text"], "intent": transcript["intent"],
+        "asr_ms": transcript["timings"]["asr_end"] - transcript["timings"]["asr_start"],
+    }
+    assert "private upstream content" not in json.dumps(turn)
+
+
+@pytest.mark.parametrize(("gateway", "opt_in"), [(False, True), (True, False), (True, True)], indirect=["gateway"])
+def test_debug_routes_and_frame(gateway, opt_in):
+    client, llm, _, _, debug_enabled = gateway
+    raw_output = "  一緒に考えよう。\n続き"
+    llm.completion = Completion(raw_output, "stop", prompt_ms=12.3, cached_tokens=357)
+    assert client.get("/debug").status_code == (200 if debug_enabled else 404)
+    with client.websocket_connect(URL) as socket:
+        hello(socket, **({"debug": True} if opt_in else {}))
+        generate(socket)
+        reply = socket.receive_json()
+        assert reply["type"] == "reply"
+        assert reply["text"] == "一緒に考えよう。"
+        if debug_enabled and opt_in:
+            assert socket.receive_json() == {
+                "type": "debug", **JOB, "input": [{"role": "user", "content": CONTEXT["utterance"]}],
+                "raw_output": raw_output, "finish_reason": "stop", "verdict": "accepted",
+                "reason": None, "llm_ms": reply["timings"]["llm_end"] - reply["timings"]["llm_start"],
+                "cached_tokens": 357,
+            }
+        socket.send_json({"type": "ping", "client_ms": 0})
+        assert socket.receive_json()["type"] == "pong"
+
+    if not debug_enabled:
+        assert client.get("/debug").status_code == 404
+        assert client.get("/debug/turns").status_code == 404
+        assert client.post("/debug/clear", json={}).status_code == 404
+        return
+    records = client.get("/debug/turns", headers={"Host": "localhost:18765"})
+    assert records.headers["cache-control"] == "no-store"
+    assert "access-control-allow-origin" not in records.headers
+    payload = records.json()
+    assert payload["fixed_message_count"] == len(payload["fixed_messages"]) == FIXED_MESSAGE_COUNT
+    turn, = payload["turns"]
+    assert turn["generation"]["prompt_ms"] == 12.3
+    assert turn["generation"]["raw_output"] == raw_output
+    for path in ("/debug", "/debug/turns"):
+        assert client.get(path, headers={"Host": "other.test:18765"}).status_code == 404
+    assert client.post("/debug/clear", json={}, headers={"Host": "localhost:8765"}).status_code == 404
+    assert client.post("/debug/clear", data={"clear": "1"}).status_code == 415
+    assert client.post("/debug/clear", json={}, headers={"Origin": "https://other.test"}).status_code == 403
+    assert len(client.get("/debug/turns").json()["turns"]) == 1
+    assert client.post("/debug/clear", json={}, headers={"Origin": DEBUG_BASE}).status_code == 200
+    assert client.get("/debug/turns").json()["turns"] == []
+
+
+def test_debug_turns_evict_oldest_and_keep_cursor_after_clear():
+    turns = DebugTurns()
+    for turn_id in range(1, MAX_DEBUG_TURNS + 2):
+        turns.update("session", turn_id, job_id=str(turn_id))
+    initial = turns.since(0)
+    assert [turn["turn_id"] for turn in initial["turns"]] == list(range(MAX_DEBUG_TURNS + 1, 1, -1))
+    turns.clear()
+    turns.update("new-session", 1, job_id="new-job")
+    updated = turns.since(initial["cursor"])
+    assert updated["cleared"] > initial["cursor"]
+    assert updated["turns"][0]["number"] == MAX_DEBUG_TURNS + 2
 
 
 def test_failed_cleanup_marks_llm_unavailable_until_prime_recovers(monkeypatch, tmp_path, caplog):
@@ -194,7 +281,7 @@ def test_failed_cleanup_marks_llm_unavailable_until_prime_recovers(monkeypatch, 
     llm = FailingCleanupLlm()
     inference = Inference(StubVad, None, llm)
     try:
-        with TestClient(create_app(inference, tmp_path)) as client:
+        with TestClient(create_app(inference, tmp_path, port=18765), base_url=DEBUG_BASE) as client:
             with client.websocket_connect(URL) as socket:
                 hello(socket)
             client.portal.call(inference.wait_for_prime)
@@ -218,3 +305,33 @@ def test_failed_cleanup_marks_llm_unavailable_until_prime_recovers(monkeypatch, 
         assert "Restart the gateway to stop llama-server and clear its memory." in caplog.text
     finally:
         inference.close()
+
+@pytest.mark.parametrize(("headers", "allowed"), [
+    ({"Origin": DEBUG_BASE}, False),
+    ({"Host": "example.test:18765"}, False),
+    ({"Host": "localhost:18765"}, True),
+])
+def test_consult_websocket_requires_loopback_host_without_origin(gateway, headers, allowed):
+    client, *_ = gateway
+    if allowed:
+        with client.websocket_connect(URL, headers=headers) as socket:
+            hello(socket)
+    else:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with client.websocket_connect(URL, headers=headers):
+                pytest.fail("WebSocket accepted")
+        assert closed.value.code == 1008
+
+
+def assert_inline_script_hash(response):
+    script = re.search(r"<script>(.*?)</script>", response.text, re.DOTALL)[1]
+    digest = b64encode(sha256(script.encode("utf-8")).digest()).decode("ascii")
+    directive = next(part for part in response.headers["content-security-policy"].split(";")
+                     if part.strip().startswith("script-src"))
+    assert directive.strip() == f"script-src 'sha256-{digest}'"
+
+
+@pytest.mark.parametrize("gateway", [True], indirect=True)
+def test_debug_page_uses_inline_script_hash(gateway):
+    client, *_ = gateway
+    assert_inline_script_hash(client.get("/debug"))

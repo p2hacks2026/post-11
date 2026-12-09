@@ -7,7 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 
 from .audio import Audio
-from .language import FALLBACK, FIXED_MESSAGE_COUNT, classify, make_prompt, validate_reply
+from .debug import DebugTurns
+from .language import FALLBACK, FIXED_MESSAGE_COUNT, classify, make_prompt, validate_reply_with_reason
 from .metrics import displayed_metric
 from .models import Inference
 from .protocol import CLIENT_MESSAGE, Bye, Cancel, Displayed, Generate, Hello, Ping, Transcribe
@@ -32,10 +33,15 @@ class ErrorFrame(BaseModel):
 
 
 class Consultation:
-    def __init__(self, websocket, inference: Inference | None, record_metric):
+    def __init__(
+        self, websocket, inference: Inference | None, record_metric,
+        debug_turns: DebugTurns | None = None,
+    ):
         self.websocket = websocket
         self.inference = inference
         self.record_metric = record_metric
+        self.debug_turns = debug_turns
+        self.debug_send_lock: asyncio.Lock | None = None
         self.session_id: str | None = None
         self.ready_at = None
         self.audio: Audio | None = None
@@ -49,13 +55,26 @@ class Consultation:
     def clock(self) -> float:
         return (time.perf_counter() - self.ready_at) * 1000
 
-    async def send(self, message: dict):
-        if not self.is_closed:
+    async def send(self, message: dict, *, debug_frame: dict | None = None):
+        if self.is_closed:
+            return
+        if self.debug_send_lock is None:
             await self.websocket.send_json(message)
+        else:
+            async with self.debug_send_lock:
+                if not self.is_closed:
+                    await self.websocket.send_json(message)
+                    if debug_frame is not None:
+                        await self.websocket.send_json(debug_frame)
 
     async def error(self, code: str, job_id: str | None = None):
         await self.send(ErrorFrame(code=code, message=ERROR_MESSAGES[code], job_id=job_id)
                         .model_dump(exclude_none=True))
+
+    async def job_error(self, code: str, job_id: str, turn_id: int):
+        if self.debug_turns is not None:
+            self.debug_turns.error(self.session_id, turn_id, job_id, code)
+        await self.error(code, job_id)
 
     async def run(self):
         await self.websocket.accept()
@@ -124,6 +143,8 @@ class Consultation:
             await self.error("model_unavailable")
         else:
             self.session_id = hello.session_id
+            if hello.debug and self.debug_turns is not None:
+                self.debug_send_lock = asyncio.Lock()
             vad = self.inference.vad_factory()
             self.audio = Audio(self.inference, vad, self.clock, self.send)
             self.ready_at = time.perf_counter()
@@ -135,7 +156,7 @@ class Consultation:
     async def _start_job(self, message: Transcribe | Generate, received_at: float):
         job_id = message.job_id
         if job_id in self.used_job_ids:
-            await self.error("bad_request", job_id)
+            await self.job_error("bad_request", job_id, message.turn_id)
             return
         self.used_job_ids.add(job_id)
         expires_at = received_at + message.deadline_ms / 1000
@@ -145,6 +166,7 @@ class Consultation:
 
     async def _run_job(self, message: Transcribe | Generate, expires_at: float):
         try:
+            generation = None
             remaining_secs = expires_at - time.perf_counter()
             if remaining_secs <= 0:
                 raise TimeoutError
@@ -152,24 +174,24 @@ class Consultation:
                 if isinstance(message, Transcribe):
                     result = await self._transcribe(message)
                 else:
-                    result = await self._generate(message)
+                    result, generation = await self._generate(message)
                 if time.perf_counter() >= expires_at:
                     raise TimeoutError
                 if result is not None:
-                    await self._deliver(result)
+                    await self._deliver(result, generation)
         except TimeoutError:
-            await self.error("deadline_exceeded", message.job_id)
+            await self.job_error("deadline_exceeded", message.job_id, message.turn_id)
         except Exception:
             # Engine exceptions can include request content.
-            await self.error("internal", message.job_id)
+            await self.job_error("internal", message.job_id, message.turn_id)
 
     async def _transcribe(self, request: Transcribe):
         ids = request.utterance_ids
         if len(set(ids)) != len(ids):
-            await self.error("bad_request", request.job_id)
+            await self.job_error("bad_request", request.job_id, request.turn_id)
             return None
         if any(utterance_id not in self.audio.finalized for utterance_id in ids):
-            await self.error("unknown_utterance", request.job_id)
+            await self.job_error("unknown_utterance", request.job_id, request.turn_id)
             return None
         utterances = sorted(
             (self.audio.finalized[utterance_id] for utterance_id in ids),
@@ -189,29 +211,49 @@ class Consultation:
 
     async def _generate(self, request: Generate):
         prompt = make_prompt(request.context)
+        dynamic_input = prompt[FIXED_MESSAGE_COUNT:]
+        debug_start_ms = 0.0
+        if self.debug_turns is not None:
+            self.debug_turns.update(
+                self.session_id, request.turn_id, job_id=request.job_id,
+                generation={"job_id": request.job_id, "input": dynamic_input},
+            )
+            debug_start_ms = self.clock()
         completion = None
         try:
             completion, start_ms, end_ms = await self.inference.generate(prompt, self.clock)
             finish_reason = completion.finish_reason
-            text, fallback = validate_reply(completion.text, request.context.utterance, finish_reason)
+            text, reason = validate_reply_with_reason(completion.text, request.context.utterance, finish_reason)
         except asyncio.CancelledError:
             self._benchmark_generation(request.job_id, "cancelled", None)
             raise
         except Exception:
             # Upstream errors may carry request content, so use only the fixed fallback.
             start_ms = end_ms = self.clock()
-            text, fallback = FALLBACK, True
+            text, reason = FALLBACK, "error"
             finish_reason = "error"
         self._benchmark_generation(request.job_id, finish_reason, end_ms - start_ms, completion)
-        return {
+        debug_frame = None
+        if self.debug_turns is not None:
+            llm_ms = end_ms - (debug_start_ms if reason == "error" else start_ms)
+            debug_frame = {
+                "type": "debug", "job_id": request.job_id, "turn_id": request.turn_id,
+                "input": dynamic_input, "raw_output": completion.text if completion else "",
+                "finish_reason": finish_reason, "verdict": "accepted" if reason is None else "fallback",
+                "reason": reason, "llm_ms": llm_ms,
+                "cached_tokens": completion.cached_tokens if completion else None,
+            }
+        reply = {
             "type": "reply", "job_id": request.job_id, "turn_id": request.turn_id,
-            "text": text, "fallback": fallback,
+            "text": text, "fallback": reason is not None,
             "timings": {
                 "llm_start": start_ms, "llm_end": end_ms,
-                "prompt_chars": sum(len(message["content"]) for message in prompt[FIXED_MESSAGE_COUNT:]),
+                "prompt_chars": sum(len(message["content"]) for message in dynamic_input),
                 "reply_chars": len(text),
             },
         }
+        prompt_ms = completion.prompt_ms if debug_frame is not None and completion else None
+        return reply, (debug_frame, prompt_ms) if debug_frame is not None else None
 
     def _benchmark_generation(self, job_id, reason, duration_ms, completion=None):
         if self.inference.benchmark:
@@ -223,7 +265,7 @@ class Consultation:
                 completion.cached_tokens if completion and completion.cached_tokens is not None else "-",
             )
 
-    async def _deliver(self, result: dict):
+    async def _deliver(self, result: dict, generation):
         result["timings"]["sent"] = self.clock()
         turn_id = result["turn_id"]
         job_id = result["job_id"]
@@ -234,7 +276,23 @@ class Consultation:
                 self.displayable[job_id] = (metadata, None)
         elif turn_id in self.transcripts:
             self.displayable[job_id] = (self.transcripts[turn_id], metadata)
-        await self.send(result)
+        debug_frame = generation[0] if generation is not None else None
+        await self.send(result, debug_frame=debug_frame)
+        if self.debug_turns is None:
+            return
+        if result["type"] == "transcript":
+            timings = result["timings"]
+            self.debug_turns.update(self.session_id, turn_id, job_id=job_id, transcript={
+                "job_id": job_id, "text": result["text"], "intent": result["intent"],
+                "asr_ms": timings["asr_end"] - timings["asr_start"],
+            })
+        elif generation is not None:
+            frame, prompt_ms = generation
+            details = {key: value for key, value in frame.items() if key not in ("type", "turn_id")}
+            self.debug_turns.update(
+                self.session_id, turn_id, job_id=job_id, existing_only=True,
+                generation={**details, "reply": result["text"], "prompt_ms": prompt_ms},
+            )
 
     async def _displayed(self, receipt: Displayed):
         pair = self.displayable.get(receipt.job_id)
@@ -245,11 +303,15 @@ class Consultation:
         metric = displayed_metric(
             self.session_id, receipt.turn_id, *pair, receipt.received_to_displayed_ms, receipt.rtt_ms,
         )
+        if self.debug_turns is not None:
+            self.debug_turns.update(
+                self.session_id, receipt.turn_id, existing_only=True, total_ms=metric["total_ms"],
+            )
         try:
             await asyncio.to_thread(self.record_metric, metric)
         except OSError:
             LOGGER.error("Could not append consultation metrics.")
-            await self.error("internal", receipt.job_id)
+            await self.job_error("internal", receipt.job_id, receipt.turn_id)
             return
         self.displayed_turns.add(receipt.turn_id)
         self.displayable.pop(receipt.job_id, None)

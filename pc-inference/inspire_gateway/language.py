@@ -102,6 +102,13 @@ def _strip_speaker_labels(line: str) -> str:
 
 
 def validate_reply(output: str, utterance: str, finish_reason: str) -> tuple[str, bool]:
+    reply, reason = validate_reply_with_reason(output, utterance, finish_reason)
+    return reply, reason is not None
+
+
+def validate_reply_with_reason(
+    output: str, utterance: str, finish_reason: str,
+) -> tuple[str, str | None]:
     first_line = LINE_BREAK.split(output, maxsplit=1)[0].strip()
     reply = _strip_speaker_labels(first_line)
     sentence_ends = [match.end() for match in SENTENCE_END.finditer(reply)]
@@ -109,10 +116,14 @@ def validate_reply(output: str, utterance: str, finish_reason: str) -> tuple[str
         reply = reply[:sentence_ends[1]]
     if len(reply) > MAX_REPLY_CHARS or finish_reason == "length":
         last_end = max((end for end in sentence_ends if end <= MAX_REPLY_CHARS), default=0)
+        if not last_end:
+            return FALLBACK, "truncated" if finish_reason == "length" else "too_long"
         reply = reply[:last_end]
-    if not 2 <= len(reply) <= MAX_REPLY_CHARS:
-        return FALLBACK, True
+    if len(reply) < 2:
+        return FALLBACK, "too_short"
     reply_text = "".join(_text_characters(reply))
-    if not reply_text or reply_text == "".join(_text_characters(utterance)):
-        return FALLBACK, True
-    return reply, False
+    if not reply_text:
+        return FALLBACK, "no_text"
+    if reply_text == "".join(_text_characters(utterance)):
+        return FALLBACK, "echo"
+    return reply, None

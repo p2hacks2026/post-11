@@ -1,4 +1,4 @@
-param([switch]$AdbReverse)
+param([switch]$AdbReverse, [switch]$DebugMode)
 
 $ErrorActionPreference = 'Stop'
 $gatewayPython = Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
@@ -20,7 +20,11 @@ if ($AdbReverse) {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    & $gatewayPython -m inspire_gateway
+    $gatewayArgs = @('-m', 'inspire_gateway')
+    if ($DebugMode) {
+        $gatewayArgs += '--debug'
+    }
+    & $gatewayPython @gatewayArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Gateway exited with code $LASTEXITCODE."
     }
