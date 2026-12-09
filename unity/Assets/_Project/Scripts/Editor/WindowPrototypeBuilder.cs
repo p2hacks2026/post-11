@@ -245,6 +245,8 @@ namespace KomariAR.EditorTools
             UnityEventTools.AddPersistentListener(closeButton.onClick, new UnityAction(window.Close));
             UnityEventTools.AddPersistentListener(faceButton.onClick, new UnityAction(window.ToggleFaceUser));
 
+            FistGrabBuilder.AttachToWindowShell(root, grab, window, canvasRect, closeButton.gameObject);
+
             return new WindowShell
             {
                 root = root,
@@ -689,6 +691,7 @@ namespace KomariAR.EditorTools
             SettingsBuilder.Build(rig, cam);
             WristMenuBuilder.Build(rig, cam);
             ContextSettingsBuilder.Build(rig, cam);
+            FistGrabBuilder.Build(rig, cam);
 
             // 両手でつまんで拡大縮小(どこをつまんでも効く)
             var scalerGo = new GameObject("Two Hand Scaler");

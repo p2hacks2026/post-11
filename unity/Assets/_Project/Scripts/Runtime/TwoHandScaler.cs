@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using KomariAR.FistGrab;
 using UnityEngine;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
 
@@ -112,10 +113,17 @@ namespace KomariAR
                 var desk = DeskPassthrough.instance;
                 if (desk != null && desk.isActiveAndEnabled && desk.Contains(interactor.transform.position))
                     continue;
+                // 掴む入力(selectInput)がグーに差し替えられた手では、ピンチ(uiPressInput)だけを見る。
+                if (interactor is NearFarInteractor nearFar)
+                {
+                    if (nearFar.uiPressInput.ReadIsPerformed())
+                        return interactor;
+                    if (!(nearFar.selectInput.GetObjectReference() is FistGrabInput)
+                        && nearFar.selectInput.ReadIsPerformed())
+                        return interactor;
+                    continue;
+                }
                 if (interactor.selectInput.ReadIsPerformed())
-                    return interactor;
-                // UI の上では「選択」ではなく「UI を押す」入力として届く。
-                if (interactor is NearFarInteractor nearFar && nearFar.uiPressInput.ReadIsPerformed())
                     return interactor;
             }
 
