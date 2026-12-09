@@ -170,6 +170,30 @@ namespace KomariAR.Tests.Editor
         }
 
         [Test]
+        public void DwellTrigger_EdgeJitterDuringGrace_ResumesAtExitRadiusWithoutReset()
+        {
+            var trigger = new GazeDwellTrigger();
+
+            // まず 0.8 倍以内へ入って進み始め、0.9 倍（維持帯）で進める
+            Assert.That(trigger.Update(true, true, k_RingRadius * 0.7f, k_RingRadius, 0.15f), Is.False);
+            Assert.That(trigger.Update(true, true, k_RingRadius * 0.9f, k_RingRadius, 0.15f), Is.False);
+            Assert.That(trigger.Progress, Is.EqualTo(0.5f).Within(1e-3f));
+
+            // 1.05 倍へ一瞬外れても（0.05 秒 < 0.1 秒猶予）進み具合を保持し、
+            // 0.95 倍（出る半径 1.0 倍以内）へ戻れば外扱いのままリセットされず続きから進む
+            Assert.That(trigger.Update(true, true, k_RingRadius * 1.05f, k_RingRadius, 0.05f), Is.False);
+            Assert.That(trigger.IsInside, Is.False);
+            Assert.That(trigger.Progress, Is.EqualTo(0.5f).Within(1e-3f));
+
+            Assert.That(trigger.Update(true, true, k_RingRadius * 0.95f, k_RingRadius, 0.15f), Is.False);
+            Assert.That(trigger.IsInside, Is.True);
+            Assert.That(trigger.Progress, Is.EqualTo(0.75f).Within(1e-3f));
+
+            // さらに 0.95 倍のまま 0.15 秒保てば合計 0.6 秒に達して発火する
+            Assert.That(trigger.Update(true, true, k_RingRadius * 0.95f, k_RingRadius, 0.15f), Is.True);
+        }
+
+        [Test]
         public void DwellTrigger_ShortExitGrace_KeepsProgressWithin01SecondsAndResetsAfter()
         {
             var trigger = new GazeDwellTrigger();

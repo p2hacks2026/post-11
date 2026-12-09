@@ -104,6 +104,10 @@ namespace KomariAR.EditorTools
                 return;
             }
 
+            var triggerSo = new SerializedObject(trigger);
+            triggerSo.FindProperty("m_SettingsMenu").objectReferenceValue = menu;
+            triggerSo.ApplyModifiedPropertiesWithoutUndo();
+
             UnityEventTools.AddPersistentListener(trigger.triggered, menu.Toggle);
             var menuSo = new SerializedObject(menu);
             menuSo.FindProperty("m_ShowTemporaryButton").boolValue = false;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using KomariAR.Settings;
 using Unity.XR.CoreUtils;
 using UnityEngine;
 using UnityEngine.Events;
@@ -11,11 +12,14 @@ namespace KomariAR.WristMenu
     /// XR Hands の関節データと頭の向きから手首の鍵マーク（輪）と視線の印を制御し、
     /// 印を輪の中へ 0.6 秒入れ続けると設定開閉の合図（<see cref="Triggered"/> / <see cref="m_Triggered"/>）を出す。
     /// 左右どちらの手でも反応し、つまむ操作を使わないため PICO のシステムメニューと競合しない。
+    /// ハンドトラッキングが一定時間使えない環境では、設定画面の仮ボタンへフォールバックする。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class WristMenuTrigger : MonoBehaviour
     {
         const float k_MaxDeltaTimeSeconds = 0.1f;
+        // 輪の出現アニメーション（0.15 秒）がほぼ完了するまで滞留を始めないための下限。
+        const float k_RingReadyVisibility = 0.95f;
         static readonly List<XRHandSubsystem> s_Subsystems = new List<XRHandSubsystem>();
 
         [Header("シーン参照（WristMenuBuilder が設定）")]
@@ -31,11 +35,19 @@ namespace KomariAR.WristMenu
         [Tooltip("輪の面上に表示する視線の印コンポーネント")]
         [SerializeField] GazeReticle m_GazeReticle = null;
 
+        [Tooltip("ハンドトラッキング非稼働時のフォールバック先となる設定画面")]
+        [SerializeField] SettingsMenu m_SettingsMenu = null;
+
         [Header("ジェスチャー判定のしきい値")]
         [SerializeField] WristGestureSettings m_GestureSettings = new WristGestureSettings();
 
         [Header("視線滞留トリガーのしきい値")]
         [SerializeField] GazeDwellSettings m_DwellSettings = new GazeDwellSettings();
+
+        [Header("ハンドトラッキング不在時のフォールバック")]
+        // 起動直後のサブシステム初期化待ちで仮ボタンが一瞬出ないよう、3 秒以上無いときだけ仮ボタンを表示する。
+        [Tooltip("稼働中の XRHandSubsystem がこの秒数以上無いとき SettingsMenu の仮ボタンを出す [秒]")]
+        [SerializeField, Min(0f)] float m_HandSubsystemFallbackSeconds = 3f;
 
         [Header("イベントと確認用ログ")]
         [Tooltip("開閉の合図が出たときに確認用ログを出力する")]
@@ -64,6 +76,7 @@ namespace KomariAR.WristMenu
         XRHandSubsystem m_HandSubsystem;
         float m_NextSubsystemLookupTime;
         float m_NextTrackingSpaceLookupTime;
+        float m_NoHandSubsystemElapsed;
 
         void Awake()
         {
@@ -73,25 +86,34 @@ namespace KomariAR.WristMenu
 
         void OnDisable()
         {
-            m_Detector?.Reset();
-            m_DwellTrigger?.Reset();
-            if (m_KeyRing != null)
-                m_KeyRing.ResetImmediate();
-            if (m_GazeReticle != null)
-                m_GazeReticle.Hide();
+            m_NoHandSubsystemElapsed = 0f;
+            HideAndResetImmediate();
         }
 
         void Update()
         {
+            // アプリ復帰や GC 等による 1 フレームの時間飛びで即発火しないよう dt に上限を設ける。
+            var dt = Mathf.Min(Time.unscaledDeltaTime, k_MaxDeltaTimeSeconds);
+            var subsystem = ResolveHandSubsystem();
+            UpdateHandSubsystemFallback(subsystem != null, dt);
+
             if (m_KeyRing == null || m_GazeReticle == null)
                 return;
 
             var head = ResolveHead();
             if (head == null)
+            {
+                HideAndResetImmediate();
                 return;
+            }
 
-            var subsystem = ResolveHandSubsystem();
+            // トラッキング空間が未解決の間は、ローカル座標を世界座標と取り違えないよう処理を見送る。
             var trackingSpace = ResolveTrackingSpace();
+            if (trackingSpace == null)
+            {
+                HideAndResetImmediate();
+                return;
+            }
 
             var leftSample = subsystem != null
                 ? ReadHandSample(subsystem.leftHand, trackingSpace)
@@ -101,16 +123,15 @@ namespace KomariAR.WristMenu
                 : default;
 
             var headSample = new HeadPoseSample(head.position, head.forward, head.up);
-            // アプリ復帰や GC 等による 1 フレームの時間飛びで即発火しないよう dt に上限を設ける。
-            var dt = Mathf.Min(Time.unscaledDeltaTime, k_MaxDeltaTimeSeconds);
-
             var ringVisible = m_Detector.Update(leftSample, rightSample, headSample, dt);
             m_KeyRing.SetTargetVisible(ringVisible);
 
+            var activeTracked = false;
             if (ringVisible)
             {
                 var activeSample = m_Detector.ActiveHand == WristHandSide.Left ? leftSample : rightSample;
-                if (activeSample.IsTracked)
+                activeTracked = activeSample.IsTracked;
+                if (activeTracked)
                 {
                     m_KeyRing.UpdatePose(
                         activeSample.WristPosition,
@@ -124,8 +145,10 @@ namespace KomariAR.WristMenu
                 }
             }
 
+            // 使っている手の追跡が切れたら、輪の非表示猶予（0.2 秒）の間でも視線の印と滞留は止める。
+            var canShowReticle = ringVisible && activeTracked;
             var reticleOnPlane = m_GazeReticle.UpdateReticle(
-                ringVisible,
+                canShowReticle,
                 m_KeyRing.Visibility,
                 headSample.Position,
                 headSample.Forward,
@@ -134,8 +157,10 @@ namespace KomariAR.WristMenu
                 m_KeyRing.PlaneNormal,
                 out var distanceFromRingCenter);
 
+            // 輪が出終わる（Visibility が 1 に近い）までは滞留を始めない。
+            var canDwell = canShowReticle && m_KeyRing.Visibility >= k_RingReadyVisibility;
             var fired = m_DwellTrigger.Update(
-                ringVisible,
+                canDwell,
                 reticleOnPlane,
                 distanceFromRingCenter,
                 m_KeyRing.Radius,
@@ -152,6 +177,35 @@ namespace KomariAR.WristMenu
 
                 Triggered?.Invoke();
                 m_Triggered?.Invoke();
+            }
+        }
+
+        void HideAndResetImmediate()
+        {
+            m_Detector?.Reset();
+            m_DwellTrigger?.Reset();
+            if (m_KeyRing != null)
+                m_KeyRing.ResetImmediate();
+            if (m_GazeReticle != null)
+                m_GazeReticle.Hide();
+        }
+
+        void UpdateHandSubsystemFallback(bool hasRunningSubsystem, float dt)
+        {
+            if (hasRunningSubsystem)
+            {
+                m_NoHandSubsystemElapsed = 0f;
+                if (m_SettingsMenu != null && m_SettingsMenu.ShowTemporaryButton)
+                    m_SettingsMenu.ShowTemporaryButton = false;
+                return;
+            }
+
+            m_NoHandSubsystemElapsed += dt;
+            if (m_NoHandSubsystemElapsed >= m_HandSubsystemFallbackSeconds &&
+                m_SettingsMenu != null &&
+                !m_SettingsMenu.ShowTemporaryButton)
+            {
+                m_SettingsMenu.ShowTemporaryButton = true;
             }
         }
 
@@ -208,7 +262,7 @@ namespace KomariAR.WristMenu
 
         static WristHandSample ReadHandSample(XRHand hand, Transform trackingSpace)
         {
-            if (!hand.isTracked)
+            if (!hand.isTracked || trackingSpace == null)
                 return default;
 
             if (!TryGetWorldPose(hand, XRHandJointID.Wrist, trackingSpace, out var wristPose) ||
@@ -282,23 +336,15 @@ namespace KomariAR.WristMenu
 
         static bool TryGetWorldPose(XRHand hand, XRHandJointID jointId, Transform trackingSpace, out Pose worldPose)
         {
-            if (!hand.GetJoint(jointId).TryGetPose(out var localPose))
+            if (trackingSpace == null || !hand.GetJoint(jointId).TryGetPose(out var localPose))
             {
                 worldPose = default;
                 return false;
             }
 
-            if (trackingSpace != null)
-            {
-                worldPose = new Pose(
-                    trackingSpace.TransformPoint(localPose.position),
-                    trackingSpace.rotation * localPose.rotation);
-            }
-            else
-            {
-                worldPose = localPose;
-            }
-
+            worldPose = new Pose(
+                trackingSpace.TransformPoint(localPose.position),
+                trackingSpace.rotation * localPose.rotation);
             return true;
         }
     }

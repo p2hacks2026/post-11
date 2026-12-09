@@ -113,8 +113,10 @@ namespace KomariAR.WristMenu
             var enterRadius = safeRadius * Mathf.Max(0f, m_Settings.EnterRadiusRatio);
             var exitRadius = safeRadius * Mathf.Max(m_Settings.EnterRadiusRatio, m_Settings.ExitRadiusRatio);
 
-            // 空間ヒステリシス：一度内側に入ったら ExitRadius まで内側扱いとし、輪の縁での揺れを吸収する。
-            var activeThreshold = IsInside ? exitRadius : enterRadius;
+            // 空間ヒステリシス：内側判定中または外れ猶予中（進み具合が残っている間）は ExitRadius（1.0 倍）で判定し、
+            // 縁での揺れ（0.9 → 1.05 → 0.95 など）で進み具合が途切れないようにする。
+            var useExitRadius = IsInside || ElapsedSeconds > k_Epsilon;
+            var activeThreshold = useExitRadius ? exitRadius : enterRadius;
             var insideNow = reticleOnPlane && activeThreshold > 0f && distanceFromRingCenter <= activeThreshold + k_Epsilon;
             IsInside = insideNow;
 
