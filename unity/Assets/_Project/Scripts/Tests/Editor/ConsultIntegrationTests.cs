@@ -79,6 +79,66 @@ namespace KomariAR.Tests.Editor
             public void Advance(double deltaMs) => NowMs += deltaMs;
         }
 
+        sealed class StubMonologueListenClient : IMonologueListenClient
+        {
+            public bool IsConnected { get; private set; }
+            public int ConnectCount { get; private set; }
+            public List<ConsultMessage> SentMessages { get; } = new List<ConsultMessage>();
+            public List<byte[]> SentAudioChunks { get; } = new List<byte[]>();
+
+            public event Action<ReadyMessage, double> OnReady;
+            public event Action<HeardMessage, double> OnHeard { add { } remove { } }
+            public event Action<ErrorMessage, double> OnError { add { } remove { } }
+            public event Action<PongMessage, double> OnPong { add { } remove { } }
+            public event Action<string> OnConnectionFailed { add { } remove { } }
+            public event Action<string> OnDisconnected { add { } remove { } }
+
+            public void Connect(HelloMessage hello)
+            {
+                ConnectCount++;
+                IsConnected = true;
+                SentMessages.Add(hello);
+            }
+
+            public void SendAudio(byte[] pcm16LeMono16k) => SentAudioChunks.Add(pcm16LeMono16k);
+            public void SendPing(PingMessage message) => SentMessages.Add(message);
+            public void SendBye(ByeMessage message) => SentMessages.Add(message);
+            public void Disconnect() => IsConnected = false;
+            public void PumpEvents() { }
+            public void Dispose() => IsConnected = false;
+
+            public void RaiseReady(string sessionId, double receivedAtMs)
+            {
+                OnReady?.Invoke(new ReadyMessage { session_id = sessionId, server_ms = 0 }, receivedAtMs);
+            }
+        }
+
+        sealed class SessionMonologueListenControl : IMonologueListenControl
+        {
+            readonly MonologueListenSession m_Session;
+
+            public SessionMonologueListenControl(MonologueListenSession session)
+            {
+                m_Session = session;
+            }
+
+            public void SetPausedByConsult(bool paused)
+            {
+                m_Session.SetExternalMicBusy(
+                    MonologueListenSession.ConsultMicHolderKey,
+                    paused,
+                    preserveExternalRecording: false);
+            }
+
+            public void SetPausedByVoiceInput(bool paused)
+            {
+                m_Session.SetExternalMicBusy(
+                    MonologueListenSession.VoiceInputMicHolderKey,
+                    paused,
+                    preserveExternalRecording: paused);
+            }
+        }
+
         readonly List<GameObject> m_Created = new List<GameObject>();
 
         [TearDown]
@@ -150,6 +210,53 @@ namespace KomariAR.Tests.Editor
             arbiter.Dispose();
             Assert.That(voice.IsBlocked, Is.False);
             Assert.That(arbiter.isBlockingVoiceInput, Is.False);
+        }
+
+        [Test]
+        public void MicArbiter_WhenVoiceInputListens_PausesMonologueTransmissionAndResumesAfterward()
+        {
+            var clock = new ManualClock();
+            var client = new StubMonologueListenClient();
+            var nextSession = 0;
+            var stopCapturePreserveFlags = new List<bool>();
+            using var session = new MonologueListenSession(
+                client,
+                clock,
+                () => $"sess-voice-{++nextSession}");
+            session.OnStopAudioCaptureRequested += preserve => stopCapturePreserveFlags.Add(preserve);
+
+            var voice = new StubVoiceInputControl();
+            using var arbiter = new ConsultMicArbiter(voice, new SessionMonologueListenControl(session));
+
+            session.GrantConsent();
+            session.StartListening();
+            client.RaiseReady("sess-voice-1", clock.NowMs);
+            session.PushAudioChunk(new byte[] { 1, 2 });
+            Assert.That(session.State, Is.EqualTo(MonologueListenState.Recording));
+            Assert.That(client.SentAudioChunks.Count, Is.EqualTo(1));
+
+            arbiter.HandleVoiceInputListeningChanged(true);
+
+            Assert.That(arbiter.isPausingMonologue, Is.True);
+            Assert.That(session.State, Is.EqualTo(MonologueListenState.Stopped));
+            Assert.That(session.IsUserRecordingEnabled, Is.True);
+            Assert.That(session.IsPausedForExternalMic, Is.True);
+            Assert.That(stopCapturePreserveFlags, Is.EqualTo(new[] { true }));
+            Assert.That(client.SentMessages.OfType<ByeMessage>().Count(), Is.EqualTo(1));
+            session.PushAudioChunk(new byte[] { 3, 4 });
+            Assert.That(client.SentAudioChunks.Count, Is.EqualTo(1));
+
+            arbiter.HandleVoiceInputListeningChanged(false);
+
+            Assert.That(arbiter.isPausingMonologue, Is.False);
+            Assert.That(session.IsPausedForExternalMic, Is.False);
+            Assert.That(session.State, Is.EqualTo(MonologueListenState.Connecting));
+            Assert.That(client.ConnectCount, Is.EqualTo(2));
+
+            client.RaiseReady("sess-voice-2", clock.NowMs);
+            Assert.That(session.State, Is.EqualTo(MonologueListenState.Recording));
+            session.PushAudioChunk(new byte[] { 5, 6 });
+            Assert.That(client.SentAudioChunks.Count, Is.EqualTo(2));
         }
 
         [Test]
