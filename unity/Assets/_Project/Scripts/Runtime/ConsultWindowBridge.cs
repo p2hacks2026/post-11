@@ -1,6 +1,8 @@
 using System.Collections;
 using Inspire.Consult;
 using Inspire.Consult.Core;
+using Inspire.Consult.Inference;
+using Inspire.Consult.Protocol;
 using Inspire.Consult.UI;
 using TMPro;
 using UnityEngine;
@@ -11,9 +13,9 @@ using UnityEngine.XR.Interaction.Toolkit.Interactables;
 namespace KomariAR
 {
     /// <summary>
-    /// チームの FloatingWindow / VoiceInput と、相談パッケージ（ConsultController）をつなぐコンポーネント。
-    /// ・相談開始時の VoiceInput 停止と相談中の開始抑止（マイク排他）
-    /// ・2 項目（「マイクを使う」「相談中の音声をこの PC へ送る」）の同意 UI 制御（ディスク非保存）
+    /// チームの FloatingWindow / VoiceInput と、相談パッケージ（ConsultController / MonologueListenController）をつなぐコンポーネント。
+    /// ・相談開始時の VoiceInput 停止と相談中の開始抑止、および独り言聞き取りとのマイク排他
+    /// ・相談の 2 項目同意 UI と、独り言記録の同意確認 UI（いずれもディスク非保存）
     /// ・起動時の頭基準の初期配置（他の窓と重ならない正面やや右側）
     /// ・Editor 再生（XR なし）で偽の推論へ切り替えて一周確認するためのデバッグ操作
     /// </summary>
@@ -43,10 +45,55 @@ namespace KomariAR
                 if (m_Voice != null)
                     m_Voice.SetBlocked(blocked);
             }
+
+            public override bool Equals(object obj)
+            {
+                return obj is VoiceInputAdapter other && ReferenceEquals(m_Voice, other.m_Voice);
+            }
+
+            public override int GetHashCode()
+            {
+                return m_Voice != null ? m_Voice.GetHashCode() : 0;
+            }
+        }
+
+        sealed class MonologueListenAdapter : IMonologueListenControl
+        {
+            readonly MonologueListenController m_Listener;
+
+            public MonologueListenAdapter(MonologueListenController listener)
+            {
+                m_Listener = listener;
+            }
+
+            public void SetPausedByConsult(bool paused)
+            {
+                if (m_Listener != null)
+                {
+                    m_Listener.SetExternalMicBusy(
+                        MonologueListenSession.ConsultMicHolderKey,
+                        paused,
+                        preserveExternalRecording: false);
+                }
+            }
+
+            public void SetPausedByVoiceInput(bool paused)
+            {
+                if (m_Listener != null)
+                {
+                    // VoiceInput.Listen() は Microphone.Start 直後に stateChanged を出すため、
+                    // 一時停止時はハードウェアの Microphone.End を呼ばずに録音を引き渡す。
+                    m_Listener.SetExternalMicBusy(
+                        MonologueListenSession.VoiceInputMicHolderKey,
+                        paused,
+                        preserveExternalRecording: paused);
+                }
+            }
         }
 
         [Header("参照")]
         [SerializeField] ConsultController m_Controller;
+        [SerializeField] MonologueListenController m_MonologueListener;
         [SerializeField] VoiceInput m_VoiceInput;
         [SerializeField] Transform m_Head;
         [SerializeField] XRGrabInteractable m_Grab;
@@ -56,6 +103,10 @@ namespace KomariAR
         [SerializeField] Toggle m_MicConsentToggle;
         [SerializeField] Toggle m_SendToPcConsentToggle;
         [SerializeField] Button m_ConsentConfirmButton;
+
+        [Header("独り言の記録")]
+        [Tooltip("ON にすると起動時に同意確認を出し、同意後に自動で独り言の記録を始める。")]
+        [SerializeField] bool m_AutoStartListening = false;
 
         [Header("起動時の置き場所（頭から見て）")]
         [SerializeField] bool m_PlaceOnStart = true;
@@ -87,6 +138,41 @@ namespace KomariAR
         const float k_DebugToggleWidthPx = 132f;
         const float k_DebugToggleHeightPx = 52f;
         const float k_TitleRightMarginWithDebugPx = 360f;
+        // TitleBar 左側：「相談」（x=24..124）と DebugToggleButton（x=402..534）の間に状態表示を収める
+        const float k_TitleRightMarginWithStatusPx = 624f;
+        const float k_MonologueStatusLeftOffsetPx = 132f;
+        const float k_MonologueStatusWidthPx = 262f;
+        const float k_MonologueStatusHeightPx = 48f;
+        const float k_RecordingDotSizePx = 18f;
+        const float k_RecordingDotTextIndentPx = 26f;
+        const int k_CircleTextureSizePx = 32;
+
+        // IdleArea（700x340px）内で「相談する」と「独り言を記録」を左右に並べて重なりを防ぐ
+        const float k_IdleButtonWidthPx = 320f;
+        const float k_IdleButtonHeightPx = 104f;
+        const float k_IdleButtonCenterOffsetXPx = 174f;
+        const float k_IdleButtonAnchorY = 0.40f;
+        const float k_IdleHintAnchorMinY = 0.66f;
+        const float k_IdleHintAnchorMaxY = 0.96f;
+
+        // 独り言の同意確認パネル内のボタン配置（Content 700x340px 内）
+        const float k_MonologueConsentButtonWidthPx = 240f;
+        const float k_MonologueConsentButtonHeightPx = 84f;
+        const float k_MonologueConsentButtonOffsetXPx = 140f;
+        const float k_MonologueConsentButtonAnchorY = 0.22f;
+
+        const string k_MonologueStartLabel = "独り言を記録";
+        const string k_MonologueStopLabel = "記録を止める";
+        const string k_MonologueRecordingText = "記録中";
+        const string k_MonologueConnectingText = "接続中…";
+        const string k_MonologueConnectionFailedText = "PC に接続できません";
+        const string k_MonologueMicUnavailableText = "マイクを使えません";
+        const string k_MonologueStoppedWithCodeFormat = "記録を止めました（{0}）";
+        const float k_MonologueStopErrorDisplaySeconds = 5f;
+        const string k_MonologueConsentMessage =
+            "独り言を記録して、このPCで文字にします。止めるまで続きます。\n周りの人にも伝えてください。";
+        const string k_MonologueConsentConfirmLabel = "記録する";
+        const string k_MonologueConsentCancelLabel = "やめる";
 
         static readonly Color k_DebugAreaBackgroundColor = new Color(0.05f, 0.07f, 0.11f, 0.92f);
         static readonly Color k_DebugTextColor = new Color(0.84f, 0.90f, 0.98f, 1f);
@@ -94,16 +180,59 @@ namespace KomariAR
         static readonly Color k_DebugButtonHighlighted = new Color(0.28f, 0.58f, 0.84f, 1f);
         static readonly Color k_DebugButtonPressed = new Color(0.12f, 0.36f, 0.56f, 1f);
 
+        static readonly Color k_MonologueStartNormal = new Color(0.16f, 0.46f, 0.46f, 1f);
+        static readonly Color k_MonologueStartHighlighted = new Color(0.24f, 0.58f, 0.58f, 1f);
+        static readonly Color k_MonologueStartPressed = new Color(0.11f, 0.34f, 0.34f, 1f);
+        static readonly Color k_MonologueStopNormal = new Color(0.68f, 0.20f, 0.22f, 1f);
+        static readonly Color k_MonologueStopHighlighted = new Color(0.82f, 0.30f, 0.32f, 1f);
+        static readonly Color k_MonologueStopPressed = new Color(0.50f, 0.14f, 0.16f, 1f);
+
+        static readonly Color k_MonologueConsentBgColor = new Color(0.10f, 0.12f, 0.17f, 0.98f);
+        static readonly Color k_MonologueConsentConfirmNormal = new Color(0.11f, 0.49f, 0.41f, 1f);
+        static readonly Color k_MonologueConsentConfirmHighlighted = new Color(0.16f, 0.62f, 0.52f, 1f);
+        static readonly Color k_MonologueConsentConfirmPressed = new Color(0.08f, 0.36f, 0.30f, 1f);
+        static readonly Color k_MonologueConsentCancelNormal = new Color(0.32f, 0.36f, 0.44f, 1f);
+        static readonly Color k_MonologueConsentCancelHighlighted = new Color(0.45f, 0.50f, 0.60f, 1f);
+        static readonly Color k_MonologueConsentCancelPressed = new Color(0.22f, 0.25f, 0.32f, 1f);
+
+        static readonly Color k_RecordingDotColor = new Color(0.94f, 0.23f, 0.23f, 1f);
+        static readonly Color k_RecordingTextColor = Color.white;
+        static readonly Color k_ConnectionErrorTextColor = new Color(1f, 0.76f, 0.42f, 1f);
+        static readonly Color k_ConnectingTextColor = new Color(0.74f, 0.85f, 0.98f, 1f);
+
         readonly ConsultConsentGate m_ConsentGate = new ConsultConsentGate();
         ConsultMicArbiter m_Arbiter;
         IVoiceInputControl m_CustomVoiceControl;
         bool m_UserMovedWindow;
         bool m_DebugUiBuilt;
+        bool m_MonologueUiBuilt;
+        bool m_MonologueConsentGranted;
+        bool m_IsMonologueConsentVisible;
+        bool m_AutoStartPromptShown;
+        bool m_HasStarted;
+        bool m_HasHandledCurrentStopError;
+        string m_MonologueStopErrorNoticeCode;
+        float m_MonologueStopErrorNoticeUntilUnscaledTime;
+
+        Button m_MonologueToggleButton;
+        TMP_Text m_MonologueToggleLabel;
+        GameObject m_MonologueStatusArea;
+        Image m_MonologueRecordingDot;
+        TMP_Text m_MonologueStatusText;
+        GameObject m_MonologueConsentPanel;
+        Button m_MonologueConsentConfirmButton;
+        Button m_MonologueConsentCancelButton;
+        Texture2D m_CircleTexture;
+        Sprite m_CircleSprite;
 
         public ConsultController controller => m_Controller;
+        public MonologueListenController monologueListener => m_MonologueListener;
         public ConsultConsentGate consentGate => m_ConsentGate;
         public bool isBlockingVoiceInput => m_Arbiter != null && m_Arbiter.isBlockingVoiceInput;
         public bool enableDebugPanel => m_EnableDebugPanel;
+        public bool autoStartListening => m_AutoStartListening;
+        public bool isMonologueConsentVisible => m_IsMonologueConsentVisible;
+        public bool hasMonologueConsent => m_MonologueConsentGranted;
 
         public void BindReferences(
             ConsultController controllerRef,
@@ -128,11 +257,16 @@ namespace KomariAR
         /// <summary>テストやホスト側から音声入力制御を差し替える。</summary>
         public void SetVoiceInputControl(IVoiceInputControl customControl)
         {
-            m_Arbiter?.ReleaseBlock();
             m_CustomVoiceControl = customControl;
-            m_Arbiter = new ConsultMicArbiter(ResolveVoiceControl());
+            var voiceControl = ResolveVoiceControl();
+            var monologueControl = ResolveMonologueControl();
+            m_Arbiter = m_Arbiter != null
+                ? m_Arbiter.TransferTo(voiceControl, monologueControl)
+                : new ConsultMicArbiter(voiceControl, monologueControl);
+
             if (m_Controller != null)
                 m_Arbiter.HandleConsultStateChanged(m_Controller.CurrentState);
+            SyncVoiceInputListeningState();
         }
 
         public void SetPlaceOnStart(bool placeOnStart)
@@ -149,6 +283,11 @@ namespace KomariAR
         {
             m_EnableDebugPanel = enabled;
             ApplyDebugConfiguration();
+        }
+
+        public void SetAutoStartListening(bool autoStart)
+        {
+            m_AutoStartListening = autoStart;
         }
 
         /// <summary>撮影・プレビュー用に同意エリアの表示状態とチェック状態を明示反映する。</summary>
@@ -175,17 +314,24 @@ namespace KomariAR
             if (m_VoiceInput == null && m_CustomVoiceControl == null)
                 m_VoiceInput = FindFirstObjectByType<VoiceInput>();
 
+            EnsureMonologueListener();
             DisableDebugInputInReleaseBuild();
 
-            m_Arbiter = new ConsultMicArbiter(ResolveVoiceControl());
+            m_Arbiter = new ConsultMicArbiter(ResolveVoiceControl(), ResolveMonologueControl());
             ResetConsentUi();
             ApplyDebugConfiguration();
+            EnsureMonologueUi();
+            RefreshMonologueUi();
         }
 
         void OnEnable()
         {
             if (m_Controller != null)
                 m_Controller.OnViewModelChanged += HandleViewModelChanged;
+            if (m_MonologueListener != null)
+                m_MonologueListener.OnSnapshotChanged += HandleMonologueSnapshotChanged;
+            if (m_VoiceInput != null)
+                m_VoiceInput.stateChanged += HandleVoiceInputStateChanged;
             if (m_MicConsentToggle != null)
                 m_MicConsentToggle.onValueChanged.AddListener(HandleMicToggleChanged);
             if (m_SendToPcConsentToggle != null)
@@ -199,6 +345,9 @@ namespace KomariAR
                 SyncState(m_Controller.CurrentState);
             else
                 RefreshConsentUi(false);
+
+            SyncVoiceInputListeningState();
+            RefreshMonologueUi();
         }
 
         void OnDisable()
@@ -210,6 +359,15 @@ namespace KomariAR
                     m_Controller.CloseConsult();
             }
 
+            if (m_MonologueListener != null)
+            {
+                m_MonologueListener.OnSnapshotChanged -= HandleMonologueSnapshotChanged;
+                m_MonologueListener.StopListening();
+            }
+
+            if (m_VoiceInput != null)
+                m_VoiceInput.stateChanged -= HandleVoiceInputStateChanged;
+
             if (m_MicConsentToggle != null)
                 m_MicConsentToggle.onValueChanged.RemoveListener(HandleMicToggleChanged);
             if (m_SendToPcConsentToggle != null)
@@ -218,17 +376,47 @@ namespace KomariAR
                 m_Grab.selectEntered.RemoveListener(HandleWindowGrabbed);
 
             m_ConsentGate.canProceedChanged -= HandleCanProceedChanged;
+            SetMonologueConsentVisible(false);
+            ClearMonologueStopErrorNotice();
+            m_HasHandledCurrentStopError = false;
             m_Arbiter?.ReleaseBlock();
+        }
+
+        void Update()
+        {
+            if (!string.IsNullOrEmpty(m_MonologueStopErrorNoticeCode) &&
+                Time.unscaledTime >= m_MonologueStopErrorNoticeUntilUnscaledTime)
+            {
+                ClearMonologueStopErrorNotice();
+                RefreshMonologueUi();
+            }
         }
 
         void OnDestroy()
         {
+            if (m_MonologueListener != null)
+                m_MonologueListener.StopListening();
+            if (m_MonologueToggleButton != null)
+                m_MonologueToggleButton.onClick.RemoveListener(HandleMonologueToggleClicked);
+            if (m_MonologueConsentConfirmButton != null)
+                m_MonologueConsentConfirmButton.onClick.RemoveListener(HandleMonologueConsentConfirmed);
+            if (m_MonologueConsentCancelButton != null)
+                m_MonologueConsentCancelButton.onClick.RemoveListener(HandleMonologueConsentCancelled);
+
             m_Arbiter?.Dispose();
             m_Arbiter = null;
+
+            DestroyUnityObject(m_CircleSprite);
+            m_CircleSprite = null;
+            DestroyUnityObject(m_CircleTexture);
+            m_CircleTexture = null;
         }
 
         IEnumerator Start()
         {
+            m_HasStarted = true;
+            TryPromptAutoStartMonologueConsent();
+
             if (!m_PlaceOnStart)
                 yield break;
 
@@ -281,6 +469,136 @@ namespace KomariAR
             return m_VoiceInput != null ? new VoiceInputAdapter(m_VoiceInput) : null;
         }
 
+        IMonologueListenControl ResolveMonologueControl()
+        {
+            return m_MonologueListener != null ? new MonologueListenAdapter(m_MonologueListener) : null;
+        }
+
+        void EnsureMonologueListener()
+        {
+            if (m_MonologueListener == null)
+                m_MonologueListener = GetComponent<MonologueListenController>();
+            if (m_MonologueListener == null)
+                m_MonologueListener = gameObject.AddComponent<MonologueListenController>();
+
+            if (m_Controller != null)
+                m_MonologueListener.SetListenUrl(PcGatewayListenClient.DeriveListenUrl(m_Controller.GatewayUrl));
+        }
+
+        void SyncVoiceInputListeningState()
+        {
+            var voiceControl = ResolveVoiceControl();
+            var isVoiceListening = voiceControl != null && voiceControl.IsListening;
+            m_Arbiter?.HandleVoiceInputListeningChanged(isVoiceListening);
+        }
+
+        void HandleVoiceInputStateChanged()
+        {
+            SyncVoiceInputListeningState();
+        }
+
+        void HandleMonologueSnapshotChanged(MonologueListenSnapshot snapshot)
+        {
+            UpdateMonologueStopErrorNotice(snapshot);
+            RefreshMonologueUi();
+        }
+
+        void UpdateMonologueStopErrorNotice(MonologueListenSnapshot snapshot)
+        {
+            if (snapshot.State != MonologueListenState.Stopped || snapshot.IsUserRecordingEnabled)
+            {
+                m_HasHandledCurrentStopError = false;
+                ClearMonologueStopErrorNotice();
+                return;
+            }
+
+            if (snapshot.IsMicrophoneUnavailable || !IsFatalMonologueStopError(snapshot.LastErrorCode))
+            {
+                m_HasHandledCurrentStopError = false;
+                return;
+            }
+
+            if (!m_HasHandledCurrentStopError)
+            {
+                m_HasHandledCurrentStopError = true;
+                m_MonologueStopErrorNoticeCode = snapshot.LastErrorCode;
+                m_MonologueStopErrorNoticeUntilUnscaledTime = Time.unscaledTime + k_MonologueStopErrorDisplaySeconds;
+            }
+        }
+
+        void ClearMonologueStopErrorNotice()
+        {
+            m_MonologueStopErrorNoticeCode = null;
+            m_MonologueStopErrorNoticeUntilUnscaledTime = 0f;
+        }
+
+        static bool IsFatalMonologueStopError(string errorCode)
+        {
+            return string.Equals(errorCode, ConsultErrorCodes.ConsentRequired, System.StringComparison.Ordinal) ||
+                   string.Equals(errorCode, ConsultErrorCodes.BadRequest, System.StringComparison.Ordinal);
+        }
+
+        void TryPromptAutoStartMonologueConsent()
+        {
+            if (!m_AutoStartListening || m_AutoStartPromptShown || m_MonologueConsentGranted)
+                return;
+
+            if (m_Controller != null && m_Controller.CurrentState != ConsultState.Idle)
+                return;
+
+            m_AutoStartPromptShown = true;
+            SetMonologueConsentVisible(true);
+            RefreshMonologueUi();
+        }
+
+        void HandleMonologueToggleClicked()
+        {
+            if (m_MonologueListener == null)
+                return;
+
+            if (m_MonologueListener.IsUserRecordingEnabled)
+            {
+                m_MonologueListener.StopListening();
+                RefreshMonologueUi();
+                return;
+            }
+
+            if (!m_MonologueConsentGranted)
+            {
+                SetMonologueConsentVisible(true);
+                return;
+            }
+
+            m_MonologueListener.StartListening();
+            RefreshMonologueUi();
+        }
+
+        void HandleMonologueConsentConfirmed()
+        {
+            m_MonologueConsentGranted = true;
+            SetMonologueConsentVisible(false);
+            if (m_MonologueListener != null)
+            {
+                m_MonologueListener.GrantConsent();
+                m_MonologueListener.StartListening();
+            }
+
+            RefreshMonologueUi();
+        }
+
+        void HandleMonologueConsentCancelled()
+        {
+            SetMonologueConsentVisible(false);
+            RefreshMonologueUi();
+        }
+
+        void SetMonologueConsentVisible(bool visible)
+        {
+            m_IsMonologueConsentVisible = visible;
+            if (m_MonologueConsentPanel != null)
+                m_MonologueConsentPanel.SetActive(visible);
+        }
+
         Transform ResolveHead()
         {
             if (m_Head == null && Camera.main != null)
@@ -302,11 +620,17 @@ namespace KomariAR
         {
             m_Arbiter?.HandleConsultStateChanged(state);
 
+            if (state != ConsultState.Idle && m_IsMonologueConsentVisible)
+                SetMonologueConsentVisible(false);
+
             var showConsent = state == ConsultState.WaitingConsent;
             if (state == ConsultState.Idle && m_Controller != null && !m_Controller.HasFullConsent)
                 ResetConsentUi();
 
             RefreshConsentUi(showConsent);
+            if (m_HasStarted && state == ConsultState.Idle)
+                TryPromptAutoStartMonologueConsent();
+            RefreshMonologueUi();
         }
 
         void HandleMicToggleChanged(bool isOn)
@@ -389,7 +713,7 @@ namespace KomariAR
 
         TMP_FontAsset ResolveUiFont(ConsultPanelView panelView)
         {
-            if (panelView.MainTextComponent != null && panelView.MainTextComponent.font != null)
+            if (panelView != null && panelView.MainTextComponent != null && panelView.MainTextComponent.font != null)
                 return panelView.MainTextComponent.font;
 
             var anyText = GetComponentInChildren<TMP_Text>(true);
@@ -566,6 +890,477 @@ namespace KomariAR
                 titleTransform.offsetMax = new Vector2(-k_TitleRightMarginWithDebugPx, titleTransform.offsetMax.y);
         }
 
+        void EnsureMonologueUi()
+        {
+            if (m_MonologueUiBuilt)
+                return;
+
+            var idleArea = FindDescendantByName(transform, "IdleArea") as RectTransform;
+            if (idleArea == null)
+                return;
+
+            var panelView = GetComponent<ConsultPanelView>();
+            var font = ResolveUiFont(panelView);
+            var roundedSprite = ResolveRoundedSprite();
+            var uiLayer = idleArea.gameObject.layer;
+
+            AdjustIdleAreaForMonologueButton(idleArea);
+            (m_MonologueToggleButton, m_MonologueToggleLabel) = CreateMonologueToggleButton(
+                idleArea,
+                roundedSprite,
+                font,
+                uiLayer);
+            m_MonologueToggleButton.onClick.AddListener(HandleMonologueToggleClicked);
+
+            var titleBar = FindDescendantByName(transform, "TitleBar") as RectTransform;
+            var statusParent = titleBar != null ? titleBar : idleArea.parent as RectTransform;
+            if (statusParent != null)
+            {
+                if (titleBar != null)
+                    ShrinkTitleRightMarginForStatusArea(titleBar);
+
+                (m_MonologueStatusArea, m_MonologueRecordingDot, m_MonologueStatusText) = CreateMonologueStatusArea(
+                    statusParent,
+                    isInTitleBar: titleBar != null,
+                    font,
+                    uiLayer);
+            }
+
+            var contentParent = idleArea.parent as RectTransform;
+            if (contentParent != null)
+            {
+                (m_MonologueConsentPanel, m_MonologueConsentConfirmButton, m_MonologueConsentCancelButton) =
+                    CreateMonologueConsentPanel(contentParent, roundedSprite, font, uiLayer);
+                m_MonologueConsentConfirmButton.onClick.AddListener(HandleMonologueConsentConfirmed);
+                m_MonologueConsentCancelButton.onClick.AddListener(HandleMonologueConsentCancelled);
+            }
+
+            m_MonologueUiBuilt = true;
+        }
+
+        static void AdjustIdleAreaForMonologueButton(RectTransform idleArea)
+        {
+            var openButton = FindDescendantByName(idleArea, "OpenConsultButton") as RectTransform;
+            if (openButton != null)
+            {
+                openButton.anchorMin = new Vector2(0.5f, k_IdleButtonAnchorY);
+                openButton.anchorMax = new Vector2(0.5f, k_IdleButtonAnchorY);
+                openButton.pivot = new Vector2(0.5f, 0.5f);
+                openButton.sizeDelta = new Vector2(k_IdleButtonWidthPx, k_IdleButtonHeightPx);
+                openButton.anchoredPosition = new Vector2(-k_IdleButtonCenterOffsetXPx, 0f);
+            }
+
+            var hintText = FindDescendantByName(idleArea, "HintText") as RectTransform;
+            if (hintText != null)
+            {
+                hintText.anchorMin = new Vector2(0f, k_IdleHintAnchorMinY);
+                hintText.anchorMax = new Vector2(1f, k_IdleHintAnchorMaxY);
+            }
+        }
+
+        static void ShrinkTitleRightMarginForStatusArea(RectTransform titleBar)
+        {
+            var titleTransform = FindDescendantByName(titleBar, "Title") as RectTransform;
+            if (titleTransform != null && titleTransform.offsetMax.x > -k_TitleRightMarginWithStatusPx)
+                titleTransform.offsetMax = new Vector2(-k_TitleRightMarginWithStatusPx, titleTransform.offsetMax.y);
+        }
+
+        static (Button button, TMP_Text label) CreateMonologueToggleButton(
+            RectTransform idleArea,
+            Sprite roundedSprite,
+            TMP_FontAsset font,
+            int uiLayer)
+        {
+            var (button, label) = CreateStyledButton(
+                "MonologueToggleButton",
+                idleArea,
+                roundedSprite,
+                k_MonologueStartLabel,
+                fontSize: 28f,
+                minFontSize: 20f,
+                k_MonologueStartNormal,
+                k_MonologueStartHighlighted,
+                k_MonologueStartPressed,
+                font,
+                uiLayer);
+
+            var buttonRect = (RectTransform)button.transform;
+            buttonRect.anchorMin = new Vector2(0.5f, k_IdleButtonAnchorY);
+            buttonRect.anchorMax = new Vector2(0.5f, k_IdleButtonAnchorY);
+            buttonRect.pivot = new Vector2(0.5f, 0.5f);
+            buttonRect.sizeDelta = new Vector2(k_IdleButtonWidthPx, k_IdleButtonHeightPx);
+            buttonRect.anchoredPosition = new Vector2(k_IdleButtonCenterOffsetXPx, 0f);
+            return (button, label);
+        }
+
+        (GameObject statusArea, Image recordingDot, TMP_Text statusText) CreateMonologueStatusArea(
+            RectTransform parentRect,
+            bool isInTitleBar,
+            TMP_FontAsset font,
+            int uiLayer)
+        {
+            var statusGo = new GameObject("MonologueStatusArea", typeof(RectTransform));
+            statusGo.layer = uiLayer;
+            statusGo.transform.SetParent(parentRect, false);
+
+            var statusRect = (RectTransform)statusGo.transform;
+            if (isInTitleBar)
+            {
+                statusRect.anchorMin = new Vector2(0f, 0.5f);
+                statusRect.anchorMax = new Vector2(0f, 0.5f);
+                statusRect.pivot = new Vector2(0f, 0.5f);
+                statusRect.sizeDelta = new Vector2(k_MonologueStatusWidthPx, k_MonologueStatusHeightPx);
+                statusRect.anchoredPosition = new Vector2(k_MonologueStatusLeftOffsetPx, 0f);
+            }
+            else
+            {
+                statusRect.anchorMin = new Vector2(0f, 1f);
+                statusRect.anchorMax = new Vector2(0f, 1f);
+                statusRect.pivot = new Vector2(0f, 1f);
+                statusRect.sizeDelta = new Vector2(k_MonologueStatusWidthPx, k_MonologueStatusHeightPx);
+                statusRect.anchoredPosition = new Vector2(8f, -4f);
+            }
+
+            var dotGo = new GameObject("RecordingDot", typeof(RectTransform));
+            dotGo.layer = uiLayer;
+            dotGo.transform.SetParent(statusRect, false);
+            var dotRect = (RectTransform)dotGo.transform;
+            dotRect.anchorMin = new Vector2(0f, 0.5f);
+            dotRect.anchorMax = new Vector2(0f, 0.5f);
+            dotRect.pivot = new Vector2(0f, 0.5f);
+            dotRect.sizeDelta = new Vector2(k_RecordingDotSizePx, k_RecordingDotSizePx);
+            dotRect.anchoredPosition = Vector2.zero;
+
+            var dotImage = dotGo.AddComponent<Image>();
+            dotImage.sprite = EnsureCircleSprite();
+            dotImage.color = k_RecordingDotColor;
+            dotImage.raycastTarget = false;
+
+            var textGo = new GameObject("MonologueStatusText", typeof(RectTransform));
+            textGo.layer = uiLayer;
+            textGo.transform.SetParent(statusRect, false);
+            var textRect = (RectTransform)textGo.transform;
+            textRect.anchorMin = Vector2.zero;
+            textRect.anchorMax = Vector2.one;
+            textRect.pivot = new Vector2(0.5f, 0.5f);
+            textRect.offsetMin = new Vector2(k_RecordingDotTextIndentPx, 0f);
+            textRect.offsetMax = Vector2.zero;
+
+            var statusText = textGo.AddComponent<TextMeshProUGUI>();
+            statusText.text = string.Empty;
+            statusText.fontSize = 20f;
+            statusText.enableAutoSizing = true;
+            statusText.fontSizeMin = 11f;
+            statusText.fontSizeMax = 20f;
+            statusText.fontStyle = FontStyles.Bold;
+            statusText.alignment = TextAlignmentOptions.MidlineLeft;
+            statusText.color = k_RecordingTextColor;
+            statusText.textWrappingMode = TextWrappingModes.NoWrap;
+            statusText.overflowMode = TextOverflowModes.Ellipsis;
+            statusText.raycastTarget = false;
+            if (font != null)
+                statusText.font = font;
+
+            statusGo.SetActive(false);
+            return (statusGo, dotImage, statusText);
+        }
+
+        static (GameObject panel, Button confirmButton, Button cancelButton) CreateMonologueConsentPanel(
+            RectTransform contentParent,
+            Sprite roundedSprite,
+            TMP_FontAsset font,
+            int uiLayer)
+        {
+            var panelGo = new GameObject("MonologueConsentPanel", typeof(RectTransform));
+            panelGo.layer = uiLayer;
+            panelGo.transform.SetParent(contentParent, false);
+            panelGo.transform.SetAsLastSibling();
+
+            var panelRect = (RectTransform)panelGo.transform;
+            panelRect.anchorMin = Vector2.zero;
+            panelRect.anchorMax = Vector2.one;
+            panelRect.pivot = new Vector2(0.5f, 0.5f);
+            panelRect.offsetMin = Vector2.zero;
+            panelRect.offsetMax = Vector2.zero;
+
+            var backgroundImage = panelGo.AddComponent<Image>();
+            backgroundImage.sprite = roundedSprite;
+            backgroundImage.type = roundedSprite != null ? Image.Type.Sliced : Image.Type.Simple;
+            backgroundImage.color = k_MonologueConsentBgColor;
+            backgroundImage.raycastTarget = true;
+
+            var messageGo = new GameObject("Message", typeof(RectTransform));
+            messageGo.layer = uiLayer;
+            messageGo.transform.SetParent(panelRect, false);
+            var messageRect = (RectTransform)messageGo.transform;
+            messageRect.anchorMin = new Vector2(0f, 0.42f);
+            messageRect.anchorMax = new Vector2(1f, 0.94f);
+            messageRect.pivot = new Vector2(0.5f, 0.5f);
+            messageRect.offsetMin = new Vector2(20f, 8f);
+            messageRect.offsetMax = new Vector2(-20f, -8f);
+
+            var messageText = messageGo.AddComponent<TextMeshProUGUI>();
+            messageText.text = k_MonologueConsentMessage;
+            messageText.fontSize = 25f;
+            messageText.enableAutoSizing = true;
+            messageText.fontSizeMin = 18f;
+            messageText.fontSizeMax = 25f;
+            messageText.alignment = TextAlignmentOptions.MidlineLeft;
+            messageText.color = Color.white;
+            messageText.textWrappingMode = TextWrappingModes.Normal;
+            messageText.overflowMode = TextOverflowModes.Ellipsis;
+            messageText.raycastTarget = false;
+            if (font != null)
+                messageText.font = font;
+
+            var (cancelButton, _) = CreateStyledButton(
+                "MonologueConsentCancelButton",
+                panelRect,
+                roundedSprite,
+                k_MonologueConsentCancelLabel,
+                fontSize: 26f,
+                minFontSize: 20f,
+                k_MonologueConsentCancelNormal,
+                k_MonologueConsentCancelHighlighted,
+                k_MonologueConsentCancelPressed,
+                font,
+                uiLayer);
+            var cancelRect = (RectTransform)cancelButton.transform;
+            cancelRect.anchorMin = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
+            cancelRect.anchorMax = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
+            cancelRect.pivot = new Vector2(0.5f, 0.5f);
+            cancelRect.sizeDelta = new Vector2(k_MonologueConsentButtonWidthPx, k_MonologueConsentButtonHeightPx);
+            cancelRect.anchoredPosition = new Vector2(-k_MonologueConsentButtonOffsetXPx, 0f);
+
+            var (confirmButton, _) = CreateStyledButton(
+                "MonologueConsentConfirmButton",
+                panelRect,
+                roundedSprite,
+                k_MonologueConsentConfirmLabel,
+                fontSize: 26f,
+                minFontSize: 20f,
+                k_MonologueConsentConfirmNormal,
+                k_MonologueConsentConfirmHighlighted,
+                k_MonologueConsentConfirmPressed,
+                font,
+                uiLayer);
+            var confirmRect = (RectTransform)confirmButton.transform;
+            confirmRect.anchorMin = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
+            confirmRect.anchorMax = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
+            confirmRect.pivot = new Vector2(0.5f, 0.5f);
+            confirmRect.sizeDelta = new Vector2(k_MonologueConsentButtonWidthPx, k_MonologueConsentButtonHeightPx);
+            confirmRect.anchoredPosition = new Vector2(k_MonologueConsentButtonOffsetXPx, 0f);
+
+            panelGo.SetActive(false);
+            return (panelGo, confirmButton, cancelButton);
+        }
+
+        static (Button button, TMP_Text label) CreateStyledButton(
+            string name,
+            RectTransform parentRect,
+            Sprite roundedSprite,
+            string text,
+            float fontSize,
+            float minFontSize,
+            Color normal,
+            Color highlighted,
+            Color pressed,
+            TMP_FontAsset font,
+            int uiLayer)
+        {
+            var buttonGo = new GameObject(name, typeof(RectTransform));
+            buttonGo.layer = uiLayer;
+            buttonGo.transform.SetParent(parentRect, false);
+
+            var image = buttonGo.AddComponent<Image>();
+            image.sprite = roundedSprite;
+            image.type = roundedSprite != null ? Image.Type.Sliced : Image.Type.Simple;
+            image.color = Color.white;
+            image.raycastTarget = true;
+
+            var button = buttonGo.AddComponent<Button>();
+            button.targetGraphic = image;
+            button.transition = Selectable.Transition.ColorTint;
+            ApplyButtonColors(button, normal, highlighted, pressed);
+
+            var navigation = button.navigation;
+            navigation.mode = Navigation.Mode.None;
+            button.navigation = navigation;
+
+            var labelGo = new GameObject("Label", typeof(RectTransform));
+            labelGo.layer = uiLayer;
+            labelGo.transform.SetParent(buttonGo.transform, false);
+
+            var labelRect = (RectTransform)labelGo.transform;
+            labelRect.anchorMin = Vector2.zero;
+            labelRect.anchorMax = Vector2.one;
+            labelRect.pivot = new Vector2(0.5f, 0.5f);
+            labelRect.offsetMin = new Vector2(10f, 0f);
+            labelRect.offsetMax = new Vector2(-10f, 0f);
+
+            var label = labelGo.AddComponent<TextMeshProUGUI>();
+            label.text = text;
+            label.fontSize = fontSize;
+            label.enableAutoSizing = true;
+            label.fontSizeMin = minFontSize;
+            label.fontSizeMax = fontSize;
+            label.alignment = TextAlignmentOptions.Center;
+            label.color = Color.white;
+            label.fontStyle = FontStyles.Bold;
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            label.overflowMode = TextOverflowModes.Ellipsis;
+            label.raycastTarget = false;
+            if (font != null)
+                label.font = font;
+
+            return (button, label);
+        }
+
+        static void ApplyButtonColors(Button button, Color normal, Color highlighted, Color pressed)
+        {
+            if (button == null)
+                return;
+
+            var colors = button.colors;
+            colors.normalColor = normal;
+            colors.highlightedColor = highlighted;
+            colors.pressedColor = pressed;
+            colors.selectedColor = normal;
+            colors.disabledColor = new Color(normal.r, normal.g, normal.b, 0.35f);
+            colors.colorMultiplier = 1f;
+            colors.fadeDuration = 0.05f;
+            button.colors = colors;
+        }
+
+        void RefreshMonologueUi()
+        {
+            var snapshot = m_MonologueListener != null
+                ? m_MonologueListener.CurrentSnapshot
+                : new MonologueListenSnapshot(MonologueListenState.Stopped, false, false, false, false, 0, 0, null, string.Empty);
+
+            UpdateMonologueToggleButton(snapshot);
+            UpdateMonologueStatusIndicator(snapshot);
+        }
+
+        void UpdateMonologueToggleButton(MonologueListenSnapshot snapshot)
+        {
+            if (m_MonologueToggleButton == null)
+                return;
+
+            // 常時記録設定が true でまだ初回同意が済んでいない間は開始ボタンを出さず、同意確認に集中させる。
+            var hideBeforeInitialAutoStartConsent = m_AutoStartListening && !m_MonologueConsentGranted && m_IsMonologueConsentVisible;
+            m_MonologueToggleButton.gameObject.SetActive(!hideBeforeInitialAutoStartConsent);
+
+            var isRecordingActive = snapshot.IsUserRecordingEnabled;
+            if (m_MonologueToggleLabel != null)
+                m_MonologueToggleLabel.text = isRecordingActive ? k_MonologueStopLabel : k_MonologueStartLabel;
+
+            if (isRecordingActive)
+                ApplyButtonColors(m_MonologueToggleButton, k_MonologueStopNormal, k_MonologueStopHighlighted, k_MonologueStopPressed);
+            else
+                ApplyButtonColors(m_MonologueToggleButton, k_MonologueStartNormal, k_MonologueStartHighlighted, k_MonologueStartPressed);
+        }
+
+        void UpdateMonologueStatusIndicator(MonologueListenSnapshot snapshot)
+        {
+            if (m_MonologueStatusArea == null || m_MonologueStatusText == null)
+                return;
+
+            var showRecording = snapshot.State == MonologueListenState.Recording && snapshot.HasAudio;
+            var isAwaitingFirstAudio = snapshot.State == MonologueListenState.Recording && !snapshot.HasAudio;
+            var showConnectionError = !showRecording && snapshot.IsUserRecordingEnabled && !snapshot.IsPausedForExternalMic && snapshot.IsConnectionError;
+            var showConnecting = !showRecording && !showConnectionError &&
+                (snapshot.State == MonologueListenState.Connecting || isAwaitingFirstAudio);
+            var showMicError = !showRecording && !showConnectionError && !showConnecting && snapshot.IsMicrophoneUnavailable;
+            var showStopError = !showRecording && !showConnectionError && !showConnecting && !showMicError &&
+                !string.IsNullOrEmpty(m_MonologueStopErrorNoticeCode);
+
+            var visible = showRecording || showConnectionError || showConnecting || showMicError || showStopError;
+            m_MonologueStatusArea.SetActive(visible);
+            if (!visible)
+                return;
+
+            if (m_MonologueRecordingDot != null)
+                m_MonologueRecordingDot.gameObject.SetActive(showRecording);
+
+            var textRect = m_MonologueStatusText.rectTransform;
+            textRect.offsetMin = new Vector2(showRecording ? k_RecordingDotTextIndentPx : 0f, 0f);
+
+            if (showRecording)
+            {
+                m_MonologueStatusText.text = k_MonologueRecordingText;
+                m_MonologueStatusText.color = k_RecordingTextColor;
+            }
+            else if (showConnectionError)
+            {
+                m_MonologueStatusText.text = k_MonologueConnectionFailedText;
+                m_MonologueStatusText.color = k_ConnectionErrorTextColor;
+            }
+            else if (showConnecting)
+            {
+                m_MonologueStatusText.text = k_MonologueConnectingText;
+                m_MonologueStatusText.color = k_ConnectingTextColor;
+            }
+            else if (showMicError)
+            {
+                m_MonologueStatusText.text = k_MonologueMicUnavailableText;
+                m_MonologueStatusText.color = k_ConnectionErrorTextColor;
+            }
+            else
+            {
+                m_MonologueStatusText.text = string.Format(k_MonologueStoppedWithCodeFormat, m_MonologueStopErrorNoticeCode);
+                m_MonologueStatusText.color = k_ConnectionErrorTextColor;
+            }
+        }
+
+        Sprite EnsureCircleSprite()
+        {
+            if (m_CircleSprite != null)
+                return m_CircleSprite;
+
+            var texture = new Texture2D(k_CircleTextureSizePx, k_CircleTextureSizePx, TextureFormat.RGBA32, mipChain: false);
+            texture.wrapMode = TextureWrapMode.Clamp;
+            texture.filterMode = FilterMode.Bilinear;
+
+            var center = (k_CircleTextureSizePx - 1) * 0.5f;
+            var radius = k_CircleTextureSizePx * 0.5f - 1.5f;
+            var pixels = new Color32[k_CircleTextureSizePx * k_CircleTextureSizePx];
+
+            for (var y = 0; y < k_CircleTextureSizePx; y++)
+            {
+                for (var x = 0; x < k_CircleTextureSizePx; x++)
+                {
+                    var deltaX = x - center;
+                    var deltaY = y - center;
+                    var distanceFromCenter = Mathf.Sqrt(deltaX * deltaX + deltaY * deltaY);
+                    var alpha = Mathf.Clamp01(radius - distanceFromCenter + 0.5f);
+                    pixels[y * k_CircleTextureSizePx + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+                }
+            }
+
+            texture.SetPixels32(pixels);
+            texture.Apply();
+
+            m_CircleTexture = texture;
+            m_CircleSprite = Sprite.Create(
+                texture,
+                new Rect(0f, 0f, k_CircleTextureSizePx, k_CircleTextureSizePx),
+                new Vector2(0.5f, 0.5f),
+                pixelsPerUnit: 100f);
+            return m_CircleSprite;
+        }
+
+        static void DestroyUnityObject(Object target)
+        {
+            if (target == null)
+                return;
+
+            if (Application.isPlaying)
+                Destroy(target);
+            else
+                DestroyImmediate(target);
+        }
+
         static Transform FindDescendantByName(Transform root, string targetName)
         {
             if (root == null)
@@ -588,7 +1383,7 @@ namespace KomariAR
 
             const float width = 280f;
             const float padding = 12f;
-            GUILayout.BeginArea(new Rect(padding, padding, width, 220f), "Consult Editor Debug", GUI.skin.window);
+            GUILayout.BeginArea(new Rect(padding, padding, width, 280f), "Consult Editor Debug", GUI.skin.window);
 
             var modeLabel = m_Controller.InferenceMode == ConsultInferenceMode.Fake
                 ? "Inference: Fake"
@@ -605,6 +1400,15 @@ namespace KomariAR
             GUILayout.Label($"State: {m_Controller.CurrentState}");
             GUILayout.Label($"Consent: {(m_Controller.HasFullConsent ? "Granted" : "Not Granted")}");
             GUILayout.Label($"VoiceInput Blocked: {isBlockingVoiceInput}");
+            if (m_MonologueListener != null)
+            {
+                GUILayout.Label($"Monologue: {m_MonologueListener.CurrentState} (Pending: {m_MonologueListener.PendingCount})");
+                var monologueActionLabel = m_MonologueListener.IsUserRecordingEnabled
+                    ? "Stop Monologue"
+                    : "Start Monologue";
+                if (GUILayout.Button(monologueActionLabel))
+                    HandleMonologueToggleClicked();
+            }
 
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Open (Space)"))

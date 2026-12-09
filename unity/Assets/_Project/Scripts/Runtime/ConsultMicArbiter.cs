@@ -35,6 +35,7 @@ namespace KomariAR
         bool m_IsVoiceInputListening;
 
         public bool isBlockingVoiceInput { get; private set; }
+        public bool isVoiceInputListening => m_IsVoiceInputListening;
         public bool isPausingMonologue => isBlockingVoiceInput || m_IsVoiceInputListening;
 
         public ConsultMicArbiter(IVoiceInputControl voiceInput)
@@ -76,6 +77,37 @@ namespace KomariAR
             m_MonologueListen?.SetPausedByVoiceInput(isListening);
         }
 
+        /// <summary>
+        /// 独り言の一時停止を外さずに、相談中・VoiceInput 聞き取り中の状態を新しい調停へ引き継ぐ。
+        /// 旧 VoiceInput のブロックだけを解除し、独り言側の一時停止はそのまま維持する。
+        /// </summary>
+        public ConsultMicArbiter TransferTo(
+            IVoiceInputControl nextVoiceInput,
+            IMonologueListenControl nextMonologueListen)
+        {
+            var wasBlockingVoiceInput = isBlockingVoiceInput;
+            var wasVoiceInputListening = m_IsVoiceInputListening;
+            var isSameVoiceInput = Equals(m_VoiceInput, nextVoiceInput);
+            var hadMonologueControl = m_MonologueListen != null;
+
+            if (wasBlockingVoiceInput)
+            {
+                isBlockingVoiceInput = false;
+                if (!isSameVoiceInput)
+                    m_VoiceInput?.SetBlocked(false);
+            }
+
+            m_IsVoiceInputListening = false;
+
+            var next = new ConsultMicArbiter(nextVoiceInput, nextMonologueListen);
+            next.AdoptTransferredState(
+                isConsultActive: wasBlockingVoiceInput,
+                isVoiceInputListening: wasVoiceInputListening,
+                isSameVoiceInput: isSameVoiceInput,
+                isMonologueAlreadyPaused: hadMonologueControl);
+            return next;
+        }
+
         public void ReleaseBlock()
         {
             ReleaseConsultBlock();
@@ -90,6 +122,30 @@ namespace KomariAR
         public void Dispose()
         {
             ReleaseBlock();
+        }
+
+        void AdoptTransferredState(
+            bool isConsultActive,
+            bool isVoiceInputListening,
+            bool isSameVoiceInput,
+            bool isMonologueAlreadyPaused)
+        {
+            isBlockingVoiceInput = isConsultActive;
+            m_IsVoiceInputListening = isVoiceInputListening;
+
+            if (!isMonologueAlreadyPaused)
+            {
+                if (isConsultActive)
+                    m_MonologueListen?.SetPausedByConsult(true);
+                if (isVoiceInputListening)
+                    m_MonologueListen?.SetPausedByVoiceInput(true);
+            }
+
+            if (isConsultActive && !isSameVoiceInput)
+            {
+                m_VoiceInput?.SetBlocked(true);
+                m_VoiceInput?.CancelListening();
+            }
         }
 
         void ReleaseConsultBlock()
