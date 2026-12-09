@@ -20,6 +20,7 @@ from test_protocol import CONTEXT, HELLO
 BASE = "http://127.0.0.1:18765"
 LISTEN = "ws://127.0.0.1:18765/v1/listen"
 CONSULT = "ws://127.0.0.1:18765/v1/consult"
+CONTEXT_SOCKET = "ws://127.0.0.1:18765/v1/context"
 AUDIO = bytes(32 * 1024)
 SUMMARY = {
     "purpose": "展示を企画する", "discussion": "", "current_issue": "",
@@ -119,6 +120,112 @@ def record_monologue(client):
         hello(listener)
         listener.send_bytes(AUDIO)
         assert listener.receive_json() == {"type": "heard", "chars": 10, "pending": 1}
+
+
+def hello_context(socket):
+    socket.send_json({"type": "hello", "v": 1})
+    snapshot = socket.receive_json()
+    assert snapshot["type"] == "state"
+    return snapshot
+
+
+@pytest.mark.parametrize("headers", [{"Origin": BASE}, {"Host": "example.test:18765"}])
+def test_context_socket_rejects_untrusted_connections(context_gateway, headers):
+    client, *_ = context_gateway
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(CONTEXT_SOCKET, headers=headers):
+            pytest.fail("WebSocket accepted")
+    assert refused.value.code == 1008
+
+
+def test_context_socket_hello_only_sends_public_state(context_gateway):
+    client, *_, context = context_gateway
+    client.portal.call(context.append, "monologue", "sample")
+    with client.websocket_connect(CONTEXT_SOCKET) as socket:
+        assert hello_context(socket) == {
+            "type": "state",
+            "revision": 0,
+            "context": {**WorkSummary.empty().model_dump(), "updated_at": None},
+            "integrating": False,
+            "consulting": False,
+            "listening": False,
+            "pending_count": 1,
+            "last_integration": None,
+        }
+
+
+def test_context_socket_save_and_conflict(context_gateway):
+    client, *_ = context_gateway
+    with client.websocket_connect(CONTEXT_SOCKET) as first, client.websocket_connect(CONTEXT_SOCKET) as second:
+        initial = hello_context(first)
+        assert hello_context(second) == initial
+        revision = initial["revision"]
+        edit = {"type": "save", "revision": revision, "context": {**SUMMARY, "purpose": "ア" * 201}}
+        first.send_json(edit)
+        assert first.receive_json() == {"type": "saved", "revision": revision + 1}
+        latest = first.receive_json()
+        assert latest["type"] == "state"
+        assert latest["revision"] == revision + 1
+        assert latest["context"]["purpose"] == "ア" * 200
+        assert second.receive_json() == latest
+        second.send_json(edit)
+        assert second.receive_json() == {"type": "conflict", "revision": revision + 1}
+        assert second.receive_json() == latest
+
+        response = client.post("/context", json={**SUMMARY, "revision": revision + 1})
+        assert response.status_code == 200
+        for socket in (first, second):
+            updated = socket.receive_json()
+            assert updated["type"] == "state"
+            assert updated["revision"] == revision + 2
+            assert updated["context"] == response.json()["context"]
+
+
+def test_context_socket_integrate(context_gateway):
+    client, *_, context = context_gateway
+    client.portal.call(context.append, "monologue", "sample")
+    with client.websocket_connect(CONTEXT_SOCKET) as socket:
+        hello_context(socket)
+        socket.send_json({"type": "integrate"})
+        assert socket.receive_json() == {"type": "integration", "status": "started"}
+
+
+def test_context_socket_bad_requests_keep_connection_open(context_gateway):
+    client, *_ = context_gateway
+    error = {"type": "error", "code": "bad_request"}
+    with client.websocket_connect(CONTEXT_SOCKET) as socket:
+        socket.send_json({"type": "ping"})
+        assert socket.receive_json() == error
+        initial = hello_context(socket)
+        for message in ("{", '{"type":"unknown"}', '{"type":"save","revision":true,"context":{}}'):
+            socket.send_text(message)
+            assert socket.receive_json() == error
+        socket.send_bytes(b"{}")
+        assert socket.receive_json() == error
+        socket.send_text('{"type":"ping"}'.ljust(16 * 1024))
+        assert socket.receive_json() == {"type": "pong"}
+        assert state(client)["revision"] == initial["revision"]
+
+
+def test_context_socket_rejects_unsupported_version(context_gateway):
+    client, *_ = context_gateway
+    with client.websocket_connect(CONTEXT_SOCKET) as socket:
+        socket.send_json({"type": "hello", "v": 2})
+        assert socket.receive_json() == {"type": "error", "code": "unsupported_version"}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            socket.receive_json()
+        assert closed.value.code == 1008
+
+
+def test_context_socket_message_limit_counts_utf8_bytes(context_gateway):
+    client, *_ = context_gateway
+    with client.websocket_connect(CONTEXT_SOCKET) as socket:
+        hello_context(socket)
+        socket.send_text("あ" * 5500)
+        assert socket.receive_json() == {"type": "error", "code": "bad_request"}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            socket.receive_json()
+        assert closed.value.code == 1009
 
 
 def test_listen_consent_and_replacement(context_gateway):
