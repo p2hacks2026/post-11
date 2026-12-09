@@ -63,6 +63,7 @@ namespace Inspire.Consult.Tests.Editor
         public event Action<UtteranceFinalMessage, double> OnUtteranceFinal;
         public event Action<TranscriptMessage, double> OnTranscript;
         public event Action<ReplyMessage, double> OnReply;
+        public event Action<DebugMessage, double> OnDebug;
         public event Action<ErrorMessage, double> OnError;
         public event Action<PongMessage, double> OnPong;
         public event Action<string> OnConnectionFailed;
@@ -187,6 +188,11 @@ namespace Inspire.Consult.Tests.Editor
                     reply_chars = text?.Length ?? 0
                 }
             }, receivedAtMs);
+        }
+
+        public void RaiseDebug(DebugMessage message, double receivedAtMs)
+        {
+            OnDebug?.Invoke(message, receivedAtMs);
         }
 
         public void RaiseError(string code, string message, double receivedAtMs, string jobId = null)

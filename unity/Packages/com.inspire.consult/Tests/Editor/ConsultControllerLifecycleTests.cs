@@ -26,6 +26,7 @@ namespace Inspire.Consult.Tests.Editor
             event Action<UtteranceFinalMessage, double> IConsultInference.OnUtteranceFinal { add { } remove { } }
             event Action<TranscriptMessage, double> IConsultInference.OnTranscript { add { } remove { } }
             event Action<ReplyMessage, double> IConsultInference.OnReply { add { } remove { } }
+            event Action<DebugMessage, double> IConsultInference.OnDebug { add { } remove { } }
             event Action<ErrorMessage, double> IConsultInference.OnError { add { } remove { } }
             event Action<PongMessage, double> IConsultInference.OnPong { add { } remove { } }
             event Action<string> IConsultInference.OnConnectionFailed { add { } remove { } }

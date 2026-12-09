@@ -12,6 +12,7 @@ namespace Inspire.Consult.Inference
         event Action<UtteranceFinalMessage, double> OnUtteranceFinal;
         event Action<TranscriptMessage, double> OnTranscript;
         event Action<ReplyMessage, double> OnReply;
+        event Action<DebugMessage, double> OnDebug;
         event Action<ErrorMessage, double> OnError;
         event Action<PongMessage, double> OnPong;
         event Action<string> OnConnectionFailed;

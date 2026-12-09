@@ -149,6 +149,7 @@ namespace Inspire.Consult.Inference
         public event Action<UtteranceFinalMessage, double> OnUtteranceFinal;
         public event Action<TranscriptMessage, double> OnTranscript;
         public event Action<ReplyMessage, double> OnReply;
+        public event Action<DebugMessage, double> OnDebug;
         public event Action<ErrorMessage, double> OnError;
         public event Action<PongMessage, double> OnPong;
         public event Action<string> OnConnectionFailed;
@@ -535,6 +536,9 @@ namespace Inspire.Consult.Inference
                     break;
                 case ReplyMessage reply:
                     OnReply?.Invoke(reply, receivedAtMs);
+                    break;
+                case DebugMessage debug:
+                    OnDebug?.Invoke(debug, receivedAtMs);
                     break;
                 case ErrorMessage error:
                     OnError?.Invoke(error, receivedAtMs);
