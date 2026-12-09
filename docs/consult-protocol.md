@@ -16,8 +16,8 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
   PICO は USB の `adb reverse tcp:8765 tcp:8765` で、端末内の `127.0.0.1:8765` からつなぐ。
 - Unity は、本人が「マイクを使う」と「相談中の音声をこのPCへ送る」の両方を許可した場合だけ音声を送る。
   送るのは相談パネルを開いている間だけ。ボタンを押す前の音声は取らない。
-- 音声・文字起こし・返信の本文は、どちらの側もディスク・ログ・Git に書かない。
-  計測ログは ID・時刻・文字数だけを持つ。セッション終了でメモリ上の会話も捨て、LLM のキャッシュを指示文と手本の固定部分だけに戻す。
+- 音声・文字起こし・返信・作業コンテキストの本文は、どちらの側もディスク・ログ・Git に書かない。
+  計測ログは ID・時刻・文字数などの数値や状態を持つ。セッション終了で相談固有の状態を捨て、LLM のキャッシュを指示文と手本の固定部分だけに戻す。作業コンテキストとして記録する発言の範囲は §12 を参照。
 - PC は相談終了時に、WebSocket の終了を待たせず、固定部分の下ごしらえを行う。失敗時は間隔を空けて最大3回やり直す。すべて失敗したら `models.llm` を `false` にし、次の生成の前に下ごしらえを再試行する。会話の状態を消せるまで新しい生成は止める。ゲートウェイを再起動すると、llama-server も終了し、そのプロセスのメモリが解放される。
 
 ## 3. 接続
@@ -25,7 +25,7 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 - `GET /health` → `{"status": "ok" | "loading", "models": {"vad": bool, "asr": bool, "llm": bool}}`。
   3つとも true のときだけ `ok`。
 - WebSocket `ws://127.0.0.1:8765/v1/consult`。1回の相談（ボタンを押してから閉じるまで）に1本使う。
-  接続が切れたら、ゲートウェイはその相談の音声・ジョブ・会話をすべて捨てる。
+  接続が切れたら、ゲートウェイはその相談の音声・ジョブ・セッション固有の履歴を捨てる。
 - テキストフレームは UTF-8 の JSON で、`type` を必ず持つ。
 - バイナリフレームは音声。PCM 16 bit little-endian・モノラル・16000 Hz。長さは任意（推奨 512 サンプル）。
   `ready` を受け取る前の音声を Unity は送らない（必要ならバッファーして `ready` 後に送る）。
@@ -35,7 +35,7 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 
 | type | 項目 | 意味 |
 |---|---|---|
-| `hello` | `v`=1, `session_id`, `consent`={`mic`: true, `send_to_pc`: true}, `sample_rate`=16000, `work_context`（省略可・200字以内） | 接続直後に1回。consent がそろわなければ `error`(`consent_required`) を返して切る |
+| `hello` | `v`=1, `session_id`, `consent`={`mic`: true, `send_to_pc`: true}, `sample_rate`=16000, `work_context`（省略可・200字以内）, `debug`（省略可・既定は false） | 接続直後に1回。consent がそろわなければ `error`(`consent_required`) を返して切る |
 | `transcribe` | `job_id`, `turn_id`, `utterance_ids`（文字列の配列）, `deadline_ms` | 指定した発話の音声を時刻順につないで文字起こしし、判定する |
 | `generate` | `job_id`, `turn_id`, `deadline_ms`, `context`={`work_context`, `history`, `utterance`} | 返信を1つ作る。`history` は `{role: "assistant"|"user", text}` の古い順、最大6件 |
 | `cancel` | `job_id` | ジョブを取り消す。取り消したジョブの結果は返さない |
@@ -57,6 +57,9 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 | `reply` | `job_id`, `turn_id`, `text`, `fallback`, `timings` | 返信。`fallback` は定型文に差し替えたとき true |
 | `error` | `job_id`（省略可）, `code`, `message` | `consent_required` / `bad_request` / `unknown_utterance` / `deadline_exceeded` / `model_unavailable` / `internal` |
 | `pong` | `client_ms`, `server_ms` | `ping` への応答 |
+| `debug` | `job_id`, `turn_id`, `input`, `raw_output`, `finish_reason`, `verdict`, `reason`, `llm_ms`, `cached_tokens` | ゲートウェイの `--debug` と `hello.debug: true` の両方が有効な場合に、対応する `reply` の直後に送る |
+
+- `debug.input` は、固定の指示と手本を除いた入力メッセージ（`{role, content}` の配列）で、作業コンテキストも含む。`raw_output` はモデルの出力、`verdict` は `accepted` または `fallback`。`reason` は受理時には null、差し替え時は理由コード。`cached_tokens` は取得できたキャッシュ済みトークン数で、不明なら null。
 
 - `utterance_id` はゲートウェイが決める（`u1`, `u2`, …）。
 - 期限を過ぎたジョブは中止し、`error`(`deadline_exceeded`) を返す。結果は返さない。
@@ -121,3 +124,19 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
   `rtt_ms`（`displayed` の値）, `received_to_displayed_ms`, `displayed_est`（`sent` ＋ `rtt_ms` の半分 ＋ `received_to_displayed_ms`）, `total_ms`（`displayed_est` − `speech_end`）, `prompt_chars`, `reply_chars`。
 - 目標は `total_ms` が 3000 以下。終了の判定で閉じたターンも同じ式で記録する。
 - Unity はターンごとの内訳を Console（PICO では logcat）に1行で出す。本文は出さない。
+
+## 11. 独り言の聞き取り（PC）
+
+- WebSocket は `ws://127.0.0.1:8765/v1/listen`。聞き取りを開始・停止する操作に合わせて接続・切断する。長時間の連続接続も同じ手順で扱う。
+- 接続直後に `hello` を送り、`v: 1`、新しい UUID の `session_id`、`consent: {"mic": true, "send_to_pc": true}`、`sample_rate: 16000` を指定する。同意がそろわなければ `error`（`consent_required`）を返して閉じる。推論を準備中なら `model_unavailable` を返して閉じる。新しい接続の `hello` を受理した時点で、それまでの聞き取り接続を閉じる。
+- PC は `{"type":"ready","session_id":"…","server_ms":0}` を返す。以後、クライアントは相談と同じ PCM（16 kHz、モノラル、16 bit little-endian）をバイナリで送る。
+- PC は Silero VAD で区切り、Parakeet で文字起こしする。空と判定した発話は捨てる。文字起こしを処理したら、接続中の送信元に `{"type":"heard","chars":文字数,"pending":未整理の発言件数}` を返す。本文は送らない。
+- 相談接続が開いている間、聞き取り側の新しい文字起こしを開始しない。待機中の発話は最新20件を保持し、相談が閉じてから処理する。
+- `{"type":"ping","client_ms":…}` には相談と同じ `pong` を返す。`{"type":"bye","reason":"user_closed"}` で閉じる。
+
+## 12. 作業コンテキスト（PC）
+
+- PC は作業の目的・議論の内容・現在の論点・既出のアイデア・未解決の課題をメモリに持つ。独り言の文字起こしに加え、相談で本人が話した内容（`continue` と `end`）と、実際に送ったモデルの返信を記録する。ゲートウェイを終了すると消える。
+- PC は60秒ごとに未整理の発言から追加・変更を抽出し、現在のメモに反映する。発言は独り言、相談中の本人、相談中の AI を区別する。AI の発言は本人が同意・採用した内容だけをメモに反映する。未整理の発言がなければ処理しない。相談接続中は整理を保留し、整理中に相談が始まったら取り消して次の回に回す。
+- 相談では `hello` 受理時点のメモを、その接続の終わりまで使う。メモがある場合は300字以内にまとめ、固定の指示・手本の直後、相談履歴の前に渡す。メモには §8 の600字とは別の枠を使う。§4 の `work_context` は今の発話に付ける。
+- PC 上の `http://127.0.0.1:8765/context` で、メモと発言の確認、メモの編集、今すぐ整理、消去ができる。
