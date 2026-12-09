@@ -207,57 +207,70 @@ namespace KomariAR.Settings
 
         TabEntry CreateTabEntry(DiscoveredPage discovered, int tabIndex, TMP_FontAsset font)
         {
-            var title = string.IsNullOrWhiteSpace(discovered.Title) ? $"タブ {tabIndex + 1}" : discovered.Title;
-
-            var (button, label) = SettingsUiFactory.CreateButton(
-                $"Tab_{tabIndex}_{title}",
-                m_TabListContent,
-                m_RoundedSprite,
-                title,
-                28f,
-                font,
-                accent: false,
-                labelAlignment: TextAlignmentOptions.MidlineLeft,
-                pixelsPerUnitMultiplier: 1.6f);
-
-            // 左端に選択時インジケータを置くため、ラベルの左余白を広げる。
-            SettingsUiFactory.Stretch(label.rectTransform, 26f, 14f, 6f, 6f);
-
-            var layoutElement = button.gameObject.AddComponent<LayoutElement>();
-            layoutElement.minHeight = SettingsUiFactory.MinButtonHeight;
-            layoutElement.preferredHeight = SettingsUiFactory.MinButtonHeight;
-
-            var indicator = SettingsUiFactory.CreateImage(
-                "ActiveIndicator",
-                button.transform,
-                m_RoundedSprite,
-                SettingsUiFactory.TextPrimary,
-                raycastTarget: false,
-                pixelsPerUnitMultiplier: 3f);
-            var indicatorRect = indicator.rectTransform;
-            indicatorRect.anchorMin = new Vector2(0f, 0.22f);
-            indicatorRect.anchorMax = new Vector2(0f, 0.78f);
-            indicatorRect.pivot = new Vector2(0f, 0.5f);
-            indicatorRect.sizeDelta = new Vector2(6f, 0f);
-            indicatorRect.anchoredPosition = new Vector2(10f, 0f);
-            indicator.gameObject.SetActive(false);
-
-            button.onClick.AddListener(() => SelectTab(tabIndex));
-
-            var pageRootGo = SettingsUiFactory.CreateUIObject($"Page_{tabIndex}_{title}", m_PageContainer);
-            var pageRoot = (RectTransform)pageRootGo.transform;
-            SettingsUiFactory.Stretch(pageRoot, 0f, 0f, 0f, 0f);
-            pageRootGo.SetActive(false);
-
-            return new TabEntry
+            GameObject buttonGo = null;
+            GameObject pageRootGo = null;
+            try
             {
-                Page = discovered.Page,
-                TabButton = button,
-                ActiveIndicator = indicator.gameObject,
-                PageRoot = pageRoot,
-                Built = false,
-                BuildFailed = false,
-            };
+                var title = string.IsNullOrWhiteSpace(discovered.Title) ? $"タブ {tabIndex + 1}" : discovered.Title;
+
+                var (button, label) = SettingsUiFactory.CreateButton(
+                    $"Tab_{tabIndex}_{title}",
+                    m_TabListContent,
+                    m_RoundedSprite,
+                    title,
+                    28f,
+                    font,
+                    accent: false,
+                    labelAlignment: TextAlignmentOptions.MidlineLeft,
+                    pixelsPerUnitMultiplier: 1.6f);
+                buttonGo = button.gameObject;
+
+                // 左端に選択時インジケータを置くため、ラベルの左余白を広げる。
+                SettingsUiFactory.Stretch(label.rectTransform, 26f, 14f, 6f, 6f);
+
+                var layoutElement = buttonGo.AddComponent<LayoutElement>();
+                layoutElement.minHeight = SettingsUiFactory.MinButtonHeight;
+                layoutElement.preferredHeight = SettingsUiFactory.MinButtonHeight;
+
+                var indicator = SettingsUiFactory.CreateImage(
+                    "ActiveIndicator",
+                    button.transform,
+                    m_RoundedSprite,
+                    SettingsUiFactory.TextPrimary,
+                    raycastTarget: false,
+                    pixelsPerUnitMultiplier: 3f);
+                var indicatorRect = indicator.rectTransform;
+                indicatorRect.anchorMin = new Vector2(0f, 0.22f);
+                indicatorRect.anchorMax = new Vector2(0f, 0.78f);
+                indicatorRect.pivot = new Vector2(0f, 0.5f);
+                indicatorRect.sizeDelta = new Vector2(6f, 0f);
+                indicatorRect.anchoredPosition = new Vector2(10f, 0f);
+                indicator.gameObject.SetActive(false);
+
+                pageRootGo = SettingsUiFactory.CreateUIObject($"Page_{tabIndex}_{title}", m_PageContainer);
+                var pageRoot = (RectTransform)pageRootGo.transform;
+                SettingsUiFactory.Stretch(pageRoot, 0f, 0f, 0f, 0f);
+                pageRootGo.SetActive(false);
+
+                // すべての UI 要素の生成が成功してからクリック時の選択を結び付ける。
+                button.onClick.AddListener(() => SelectTab(tabIndex));
+
+                return new TabEntry
+                {
+                    Page = discovered.Page,
+                    TabButton = button,
+                    ActiveIndicator = indicator.gameObject,
+                    PageRoot = pageRoot,
+                    Built = false,
+                    BuildFailed = false,
+                };
+            }
+            catch
+            {
+                HideAndDestroy(buttonGo);
+                HideAndDestroy(pageRootGo);
+                throw;
+            }
         }
 
         List<DiscoveredPage> CollectScenePages()
@@ -411,11 +424,7 @@ namespace KomariAR.Settings
                 return;
 
             for (var i = parent.childCount - 1; i >= 0; i--)
-            {
-                var child = parent.GetChild(i).gameObject;
-                child.SetActive(false);
-                Destroy(child);
-            }
+                HideAndDestroy(parent.GetChild(i).gameObject);
 
             var card = SettingsUiFactory.CreateImage(
                 "ErrorCard",
@@ -436,6 +445,15 @@ namespace KomariAR.Settings
                 SettingsUiFactory.TextSecondary,
                 FontStyles.Bold);
             SettingsUiFactory.Stretch(label.rectTransform, 24f, 24f, 24f, 24f);
+        }
+
+        static void HideAndDestroy(GameObject target)
+        {
+            if (target == null)
+                return;
+
+            target.SetActive(false);
+            Destroy(target);
         }
 
         static void SafeOnShown(ISettingsPage page)

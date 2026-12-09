@@ -30,7 +30,8 @@ namespace KomariAR.Settings
         readonly List<SpaceButtonItem> m_SpaceButtons = new List<SpaceButtonItem>();
         Button m_MrButton;
         Button m_VrButton;
-        TMP_Text m_VrUnavailableNotice;
+        TMP_Text m_ModeUnavailableNotice;
+        TMP_Text m_SpaceUnavailableNotice;
         RectTransform m_ContentRect;
         ScrollRect m_ScrollRect;
         int m_SelectedSpaceIndex = -1;
@@ -130,15 +131,15 @@ namespace KomariAR.Settings
             vrButton.onClick.AddListener(SelectVrMode);
             m_VrButton = vrButton;
 
-            m_VrUnavailableNotice = SettingsUiFactory.CreateText(
-                "VrUnavailableNotice",
+            m_ModeUnavailableNotice = SettingsUiFactory.CreateText(
+                "ModeUnavailableNotice",
                 card,
-                "VR 用の空間素材が無いため、現在は MR のみ利用できます。",
+                string.Empty,
                 20f,
                 TextAlignmentOptions.MidlineLeft,
                 font,
                 SettingsUiFactory.TextMuted);
-            m_VrUnavailableNotice.gameObject.SetActive(false);
+            m_ModeUnavailableNotice.gameObject.SetActive(false);
         }
 
         void BuildSpaceSection(RectTransform content, TMP_FontAsset font)
@@ -217,6 +218,19 @@ namespace KomariAR.Settings
                     TextAlignmentOptions.MidlineLeft,
                     font,
                     SettingsUiFactory.TextMuted);
+                m_SpaceUnavailableNotice = null;
+            }
+            else
+            {
+                m_SpaceUnavailableNotice = SettingsUiFactory.CreateText(
+                    "SpaceUnavailableNotice",
+                    card,
+                    "MR / VR を切り替える部品が無いため、空間を切り替えられません。",
+                    20f,
+                    TextAlignmentOptions.MidlineLeft,
+                    font,
+                    SettingsUiFactory.TextMuted);
+                m_SpaceUnavailableNotice.gameObject.SetActive(false);
             }
         }
 
@@ -230,17 +244,14 @@ namespace KomariAR.Settings
 
         void SelectVrMode()
         {
-            EnsureSkyboxAssigned();
-            if (RenderSettings.skybox == null)
+            var passthrough = ResolvePassthrough();
+            if (passthrough == null || !EnsureCatalogSkyboxAssigned())
             {
                 RefreshVisuals();
                 return;
             }
 
-            var passthrough = ResolvePassthrough();
-            if (passthrough != null)
-                passthrough.SetPassthrough(false);
-
+            passthrough.SetPassthrough(false);
             SyncSelectedSpaceFromRenderSettings();
             RefreshVisuals();
         }
@@ -250,8 +261,9 @@ namespace KomariAR.Settings
             if (index < 0 || index >= m_SpaceButtons.Count)
                 return;
 
+            var passthrough = ResolvePassthrough();
             var material = m_SpaceButtons[index].SkyboxMaterial;
-            if (material == null)
+            if (passthrough == null || material == null)
             {
                 RefreshVisuals();
                 return;
@@ -260,25 +272,21 @@ namespace KomariAR.Settings
             m_SelectedSpaceIndex = index;
             RenderSettings.skybox = material;
             DynamicGI.UpdateEnvironment();
-
-            var passthrough = ResolvePassthrough();
-            if (passthrough != null)
-                passthrough.SetPassthrough(false);
-
+            passthrough.SetPassthrough(false);
             RefreshVisuals();
         }
 
-        void EnsureSkyboxAssigned()
+        bool EnsureCatalogSkyboxAssigned()
         {
-            if (RenderSettings.skybox != null)
-                return;
+            if (IsCatalogSkybox(RenderSettings.skybox))
+                return true;
 
             if (m_SelectedSpaceIndex >= 0 && m_SelectedSpaceIndex < m_SpaceButtons.Count &&
                 m_SpaceButtons[m_SelectedSpaceIndex].SkyboxMaterial != null)
             {
                 RenderSettings.skybox = m_SpaceButtons[m_SelectedSpaceIndex].SkyboxMaterial;
                 DynamicGI.UpdateEnvironment();
-                return;
+                return true;
             }
 
             for (var i = 0; i < m_SpaceButtons.Count; i++)
@@ -288,16 +296,21 @@ namespace KomariAR.Settings
                     m_SelectedSpaceIndex = i;
                     RenderSettings.skybox = m_SpaceButtons[i].SkyboxMaterial;
                     DynamicGI.UpdateEnvironment();
-                    return;
+                    return true;
                 }
             }
+
+            return false;
         }
 
         void SyncSelectedSpaceFromRenderSettings()
         {
             var currentSkybox = RenderSettings.skybox;
             if (currentSkybox == null)
+            {
+                m_SelectedSpaceIndex = -1;
                 return;
+            }
 
             for (var i = 0; i < m_SpaceButtons.Count; i++)
             {
@@ -307,45 +320,95 @@ namespace KomariAR.Settings
                     return;
                 }
             }
+
+            m_SelectedSpaceIndex = -1;
         }
 
         void RefreshVisuals()
         {
             var passthrough = ResolvePassthrough();
-            var isMr = passthrough == null || passthrough.isPassthroughEnabled;
-            var canUseVr = HasAvailableSkybox();
+            var hasPassthrough = passthrough != null;
+            var hasCatalogSkybox = HasCatalogSkybox();
+            var canSwitchToVr = hasPassthrough && hasCatalogSkybox;
+            var isMr = !hasPassthrough || passthrough.isPassthroughEnabled;
 
             SettingsUiFactory.ApplyButtonStyle(m_MrButton, isMr);
-            SettingsUiFactory.ApplyButtonStyle(m_VrButton, !isMr && canUseVr);
+            SettingsUiFactory.ApplyButtonStyle(m_VrButton, !isMr && canSwitchToVr);
 
             if (m_VrButton != null)
-                m_VrButton.interactable = canUseVr;
-            if (m_VrUnavailableNotice != null)
-            {
-                var shouldShowNotice = !canUseVr;
-                if (m_VrUnavailableNotice.gameObject.activeSelf != shouldShowNotice)
-                {
-                    m_VrUnavailableNotice.gameObject.SetActive(shouldShowNotice);
-                    if (m_ContentRect != null)
-                        LayoutRebuilder.ForceRebuildLayoutImmediate(m_ContentRect);
-                }
-            }
+                m_VrButton.interactable = canSwitchToVr;
+
+            var layoutChanged = UpdateUnavailableNotices(hasPassthrough, hasCatalogSkybox);
+            if (layoutChanged && m_ContentRect != null)
+                LayoutRebuilder.ForceRebuildLayoutImmediate(m_ContentRect);
 
             for (var i = 0; i < m_SpaceButtons.Count; i++)
             {
                 var item = m_SpaceButtons[i];
+                if (item.Button != null)
+                    item.Button.interactable = hasPassthrough;
                 SettingsUiFactory.ApplyButtonStyle(item.Button, IsSpaceSelected(item, isMr));
             }
         }
 
-        bool HasAvailableSkybox()
+        bool UpdateUnavailableNotices(bool hasPassthrough, bool hasCatalogSkybox)
         {
-            if (RenderSettings.skybox != null)
-                return true;
+            var layoutChanged = false;
 
+            if (m_ModeUnavailableNotice != null)
+            {
+                string message = null;
+                if (!hasPassthrough)
+                    message = "MR / VR を切り替える部品が無いため、VR へ切り替えられません。";
+                else if (!hasCatalogSkybox)
+                    message = "VR 用の空間素材が無いため、現在は MR のみ利用できます。";
+
+                var shouldShow = message != null;
+                if (shouldShow && m_ModeUnavailableNotice.text != message)
+                {
+                    m_ModeUnavailableNotice.text = message;
+                    layoutChanged = true;
+                }
+
+                if (m_ModeUnavailableNotice.gameObject.activeSelf != shouldShow)
+                {
+                    m_ModeUnavailableNotice.gameObject.SetActive(shouldShow);
+                    layoutChanged = true;
+                }
+            }
+
+            if (m_SpaceUnavailableNotice != null)
+            {
+                var shouldShowSpaceNotice = !hasPassthrough;
+                if (m_SpaceUnavailableNotice.gameObject.activeSelf != shouldShowSpaceNotice)
+                {
+                    m_SpaceUnavailableNotice.gameObject.SetActive(shouldShowSpaceNotice);
+                    layoutChanged = true;
+                }
+            }
+
+            return layoutChanged;
+        }
+
+        bool HasCatalogSkybox()
+        {
             for (var i = 0; i < m_SpaceButtons.Count; i++)
             {
                 if (m_SpaceButtons[i].SkyboxMaterial != null)
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsCatalogSkybox(Material material)
+        {
+            if (material == null)
+                return false;
+
+            for (var i = 0; i < m_SpaceButtons.Count; i++)
+            {
+                if (m_SpaceButtons[i].SkyboxMaterial == material)
                     return true;
             }
 

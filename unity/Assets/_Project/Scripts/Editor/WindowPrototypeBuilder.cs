@@ -595,7 +595,7 @@ namespace KomariAR.EditorTools
             var cam = rig.GetComponentInChildren<Camera>(true);
             if (cam != null)
             {
-                // 背景があればスカイボックスを描く。無ければパススルー用の透明な背景にする。
+                // シーンの初期値。実行時は PassthroughController.Start で MR（透明背景）に切り替わり、VR 選択時に空を描く。
                 cam.clearFlags = skybox != null ? CameraClearFlags.Skybox : CameraClearFlags.SolidColor;
                 cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
                 cam.nearClipPlane = 0.05f;
