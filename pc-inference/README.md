@@ -34,6 +34,8 @@ Set-Location pc-inference
 
 `pc-inference` から実行します。単体テストはスタブを使います。固定 WAV の確認は `/health` が `ok` になってから実行します。
 
+「終了」「終わり」「Finish」は単独で相談を閉じます。「はい、終わりです」「そろそろ終わります」「お疲れ様です」は相談を続けます。「それでは終了します」「ありがとう、終了します」のように締めの合図やお礼が付くと閉じる形もあります。詳しい判定は接続仕様の §7 を参照してください。
+
 ```powershell
 ./.venv/Scripts/python.exe -m pytest -q
 ./.venv/Scripts/python.exe tools/wav_client.py
