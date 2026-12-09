@@ -159,24 +159,25 @@ namespace KomariAR.WristMenu
         }
 
         /// <summary>
-        /// 手首の位置・肘方向・手のひら法線・頭の位置と向きから、
-        /// 輪の位置（体の中心側の手首の脇）と頭向きの姿勢を更新する。
+        /// 手首の位置・肘方向・手のひら法線・指付け根の位置・頭の位置と上方向から、
+        /// 輪の位置（小指側＝体の中心側の手首の脇）と頭向きの姿勢を更新する。
         /// </summary>
         public void UpdatePose(
             Vector3 wristPosition,
             Vector3 wristToElbowDirection,
             Vector3 palmNormal,
+            Vector3 indexProximalPosition,
+            Vector3 littleProximalPosition,
+            WristHandSide handSide,
             Vector3 headPosition,
-            Vector3 headUp,
-            Vector3 headRight,
-            WristHandSide handSide)
+            Vector3 headUp)
         {
             var ringPos = WristMenuMath.ComputeRingPosition(
                 wristPosition,
                 wristToElbowDirection,
                 palmNormal,
-                headPosition,
-                headRight,
+                indexProximalPosition,
+                littleProximalPosition,
                 handSide,
                 m_ElbowOffset,
                 m_InwardSideOffset,

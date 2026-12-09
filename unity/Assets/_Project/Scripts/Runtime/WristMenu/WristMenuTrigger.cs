@@ -15,6 +15,7 @@ namespace KomariAR.WristMenu
     [DisallowMultipleComponent]
     public sealed class WristMenuTrigger : MonoBehaviour
     {
+        const float k_MaxDeltaTimeSeconds = 0.1f;
         static readonly List<XRHandSubsystem> s_Subsystems = new List<XRHandSubsystem>();
 
         [Header("シーン参照（WristMenuBuilder が設定）")]
@@ -100,7 +101,8 @@ namespace KomariAR.WristMenu
                 : default;
 
             var headSample = new HeadPoseSample(head.position, head.forward, head.up);
-            var dt = Time.unscaledDeltaTime;
+            // アプリ復帰や GC 等による 1 フレームの時間飛びで即発火しないよう dt に上限を設ける。
+            var dt = Mathf.Min(Time.unscaledDeltaTime, k_MaxDeltaTimeSeconds);
 
             var ringVisible = m_Detector.Update(leftSample, rightSample, headSample, dt);
             m_KeyRing.SetTargetVisible(ringVisible);
@@ -114,10 +116,11 @@ namespace KomariAR.WristMenu
                         activeSample.WristPosition,
                         activeSample.WristToElbowDirection,
                         activeSample.PalmNormal,
+                        activeSample.Index.Proximal,
+                        activeSample.Little.Proximal,
+                        m_Detector.ActiveHand,
                         headSample.Position,
-                        headSample.Up,
-                        head.right,
-                        m_Detector.ActiveHand);
+                        headSample.Up);
                 }
             }
 

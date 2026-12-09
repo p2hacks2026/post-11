@@ -42,6 +42,18 @@ namespace KomariAR.Tests.Editor
         }
 
         [Test]
+        public void GestureDetector_HeadNotLookingAtHand_DoesNotShow()
+        {
+            var detector = new WristGestureDetector();
+            var head = CreateHead();
+            // 手のひらは頭を向いている（0°）が、頭の視線角だけが 35°（上限 30° 超）
+            var hand = CreateOpenHand(palmAngleDeg: 0f, gazeAngleDeg: 35f);
+
+            Assert.That(detector.Update(hand, head, 0.5f), Is.False);
+            Assert.That(detector.IsVisible, Is.False);
+        }
+
+        [Test]
         public void GestureDetector_ClosedFist_DoesNotShow()
         {
             var detector = new WristGestureDetector();
@@ -119,6 +131,7 @@ namespace KomariAR.Tests.Editor
         {
             var trigger = new GazeDwellTrigger();
             var insideDistance = k_RingRadius * 0.5f;
+            var outsideDistance = k_RingRadius * 1.15f;
 
             // 0.6 秒未満は発火せず進捗のみ上がる
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.3f), Is.False);
@@ -129,47 +142,85 @@ namespace KomariAR.Tests.Editor
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.01f), Is.True);
             Assert.That(trigger.IsArmed, Is.False);
 
-            // 中に入れ続けても 2 回目は出ない
+            // クールダウン（1.0 秒）を超えて中に入れ続けても、外に出ない限り 2 回目は出ない
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.False);
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.False);
+            Assert.That(trigger.IsArmed, Is.False);
 
-            // 一度輪の外（半径の 0.8 倍超）に出てから再び 0.6 秒入れると 2 回目が出る
-            Assert.That(trigger.Update(true, true, k_RingRadius * 0.9f, k_RingRadius, 0.05f), Is.False);
+            // 外（1.0 倍超）へ 0.1 秒以上出て再武装したあと、再び 0.6 秒入れると 2 回目が出る
+            Assert.That(trigger.Update(true, true, outsideDistance, k_RingRadius, 0.12f), Is.False);
             Assert.That(trigger.IsArmed, Is.True);
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.True);
         }
 
         [Test]
-        public void DwellTrigger_LeavesBefore06Seconds_ResetsProgressAndDoesNotFire()
+        public void DwellTrigger_SpatialHysteresis_HoldsProgressBetweenEnterAndExitRadius()
+        {
+            var trigger = new GazeDwellTrigger();
+            var enterDistance = k_RingRadius * 0.7f;
+            var edgeDistance = k_RingRadius * 0.95f;
+
+            // 最初から 0.95 倍（入る半径 0.8 倍の外）では進み始めない
+            Assert.That(trigger.Update(true, true, edgeDistance, k_RingRadius, 0.4f), Is.False);
+            Assert.That(trigger.Progress, Is.EqualTo(0f));
+
+            // 一度 0.8 倍以内に入ったあとは、縁（0.95 倍、出る半径 1.0 倍以内）へ揺れても進み続けて発火する
+            Assert.That(trigger.Update(true, true, enterDistance, k_RingRadius, 0.3f), Is.False);
+            Assert.That(trigger.Update(true, true, edgeDistance, k_RingRadius, 0.3f), Is.True);
+        }
+
+        [Test]
+        public void DwellTrigger_ShortExitGrace_KeepsProgressWithin01SecondsAndResetsAfter()
         {
             var trigger = new GazeDwellTrigger();
             var insideDistance = k_RingRadius * 0.7f;
-            var outsideDistance = k_RingRadius * 0.85f;
+            var outsideDistance = k_RingRadius * 1.2f;
 
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.4f), Is.False);
-            Assert.That(trigger.Progress, Is.GreaterThan(0.5f));
+            Assert.That(trigger.Progress, Is.EqualTo(0.4f / 0.6f).Within(1e-3f));
 
-            // 0.6 秒前に外へ出たら進捗が 0 に戻る
+            // 0.1 秒未満の短い外れ（0.05 秒）では進み具合を戻さない
             Assert.That(trigger.Update(true, true, outsideDistance, k_RingRadius, 0.05f), Is.False);
-            Assert.That(trigger.Progress, Is.EqualTo(0f));
+            Assert.That(trigger.Progress, Is.EqualTo(0.4f / 0.6f).Within(1e-3f));
 
-            // 再入場しても最初から 0.6 秒数え直すため、0.4 秒では発火しない
-            Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.4f), Is.False);
+            // 内側へ戻れば残り 0.2 秒で発火する
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.2f), Is.True);
+
+            // 新しい試行で 0.1 秒以上外れ続けた場合は進み具合が 0 に戻る
+            var freshTrigger = new GazeDwellTrigger();
+            Assert.That(freshTrigger.Update(true, true, insideDistance, k_RingRadius, 0.4f), Is.False);
+            Assert.That(freshTrigger.Update(true, true, outsideDistance, k_RingRadius, 0.12f), Is.False);
+            Assert.That(freshTrigger.Progress, Is.EqualTo(0f));
+            Assert.That(freshTrigger.Update(true, true, insideDistance, k_RingRadius, 0.4f), Is.False);
+            Assert.That(freshTrigger.Update(true, true, insideDistance, k_RingRadius, 0.2f), Is.True);
         }
 
         [Test]
-        public void DwellTrigger_RingHiddenAfterFire_RearmsForNextAppearance()
+        public void DwellTrigger_PostTriggerCooldown_BlocksImmediateRefireEvenAfterExitOrHide()
         {
             var trigger = new GazeDwellTrigger();
             var insideDistance = k_RingRadius * 0.4f;
+            var outsideDistance = k_RingRadius * 1.2f;
 
+            // 1 回目の発火（クールダウン 1.0 秒開始）
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.True);
-            Assert.That(trigger.IsArmed, Is.False);
+            Assert.That(trigger.CooldownRemaining, Is.EqualTo(1.0f).Within(1e-3f));
 
-            // 輪が消えると再武装される
-            Assert.That(trigger.Update(false, false, 0f, k_RingRadius, 0.05f), Is.False);
+            // 発火直後に外へ出て再武装しても、1 秒経過するまでは再発火しない
+            Assert.That(trigger.Update(true, true, outsideDistance, k_RingRadius, 0.2f), Is.False);
             Assert.That(trigger.IsArmed, Is.True);
+            Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.False);
+            Assert.That(trigger.Progress, Is.EqualTo(0f));
+
+            // 残り 0.2 秒のクールダウンが終わったあと、0.6 秒入れ続けると 2 回目が発火する
+            Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.2f), Is.False);
+            Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.True);
+
+            // 輪が消えてすぐ再出現しても、1 秒のクールダウン中は再発火しない
+            Assert.That(trigger.Update(false, false, 0f, k_RingRadius, 0.2f), Is.False);
+            Assert.That(trigger.IsArmed, Is.True);
+            Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.False);
+            Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.2f), Is.False);
             Assert.That(trigger.Update(true, true, insideDistance, k_RingRadius, 0.6f), Is.True);
         }
 
@@ -195,53 +246,67 @@ namespace KomariAR.Tests.Editor
         }
 
         [Test]
-        public void ComputeRingPosition_LeftAndRightHands_OffsetTowardBodyCenter()
+        public void ComputeRingPosition_LeftAndRightHands_AlwaysUsesUlnarSideRegardlessOfMidline()
         {
-            var headPos = new Vector3(0f, 1.5f, 0f);
-            var headRight = Vector3.right;
             var elbowDir = Vector3.down;
             var palmNormal = Vector3.back;
             const float elbowOffset = 0.01f;
             const float sideOffset = 0.033f;
             const float palmOffset = 0.01f;
 
-            // 左手（頭の左側）→ 横オフセットは右側（+X＝体の中心側）へ寄る
-            var leftWrist = new Vector3(-0.20f, 1.35f, 0.35f);
-            var leftRing = WristMenuMath.ComputeRingPosition(
-                leftWrist, elbowDir, palmNormal, headPos, headRight, WristHandSide.Left,
-                elbowOffset, sideOffset, palmOffset);
-            Assert.That(leftRing.x, Is.EqualTo(leftWrist.x + sideOffset).Within(1e-4f));
-            Assert.That(leftRing.y, Is.EqualTo(leftWrist.y - elbowOffset).Within(1e-4f));
-            Assert.That(leftRing.z, Is.EqualTo(leftWrist.z - palmOffset).Within(1e-4f));
+            // 左手：手のひらを自分に向けると、人差し指が左（-X）・小指が右（+X＝体の中心側）
+            // 左側・正中面上・右側へ越えた位置のいずれでも、左右が飛ばず常に +X 側（小指側）へ配置される
+            foreach (var wristX in new[] { -0.20f, 0f, 0.10f })
+            {
+                var leftWrist = new Vector3(wristX, 1.35f, 0.35f);
+                var leftIndex = leftWrist + new Vector3(-0.025f, 0.08f, 0f);
+                var leftLittle = leftWrist + new Vector3(0.024f, 0.075f, 0f);
 
-            // 右手（頭の右側）→ 横オフセットは左側（-X＝体の中心側）へ寄る
-            var rightWrist = new Vector3(0.20f, 1.35f, 0.35f);
-            var rightRing = WristMenuMath.ComputeRingPosition(
-                rightWrist, elbowDir, palmNormal, headPos, headRight, WristHandSide.Right,
-                elbowOffset, sideOffset, palmOffset);
-            Assert.That(rightRing.x, Is.EqualTo(rightWrist.x - sideOffset).Within(1e-4f));
-            Assert.That(rightRing.y, Is.EqualTo(rightWrist.y - elbowOffset).Within(1e-4f));
-            Assert.That(rightRing.z, Is.EqualTo(rightWrist.z - palmOffset).Within(1e-4f));
+                var leftRing = WristMenuMath.ComputeRingPosition(
+                    leftWrist, elbowDir, palmNormal, leftIndex, leftLittle, WristHandSide.Left,
+                    elbowOffset, sideOffset, palmOffset);
+
+                Assert.That(leftRing.x, Is.EqualTo(leftWrist.x + sideOffset).Within(1e-4f));
+                Assert.That(leftRing.y, Is.EqualTo(leftWrist.y - elbowOffset).Within(1e-4f));
+                Assert.That(leftRing.z, Is.EqualTo(leftWrist.z - palmOffset).Within(1e-4f));
+            }
+
+            // 右手：手のひらを自分に向けると、人差し指が右（+X）・小指が左（-X＝体の中心側）
+            // 右側・正中面上・左側へ越えた位置のいずれでも、左右が飛ばず常に -X 側（小指側）へ配置される
+            foreach (var wristX in new[] { 0.20f, 0f, -0.10f })
+            {
+                var rightWrist = new Vector3(wristX, 1.35f, 0.35f);
+                var rightIndex = rightWrist + new Vector3(0.025f, 0.08f, 0f);
+                var rightLittle = rightWrist + new Vector3(-0.024f, 0.075f, 0f);
+
+                var rightRing = WristMenuMath.ComputeRingPosition(
+                    rightWrist, elbowDir, palmNormal, rightIndex, rightLittle, WristHandSide.Right,
+                    elbowOffset, sideOffset, palmOffset);
+
+                Assert.That(rightRing.x, Is.EqualTo(rightWrist.x - sideOffset).Within(1e-4f));
+                Assert.That(rightRing.y, Is.EqualTo(rightWrist.y - elbowOffset).Within(1e-4f));
+                Assert.That(rightRing.z, Is.EqualTo(rightWrist.z - palmOffset).Within(1e-4f));
+            }
         }
 
         [Test]
-        public void ComputeInwardSideDirection_TiltedForearmAndRotatedHead_StaysOrthogonalAndInward()
+        public void ComputeInwardSideDirection_TiltedForearm_StaysOrthogonalAndPointsToLittleFinger()
         {
-            // 頭が +X 方向（右 90°）を向いている状態：頭の右方向は -Z
-            var headPos = new Vector3(0f, 1.5f, 0f);
-            var headRight = Vector3.back;
-            // 左手が頭の左側（+Z 側）にあり、前腕が少し斜めに傾いている
-            var leftWrist = new Vector3(0.35f, 1.35f, 0.18f);
-            var elbowDir = new Vector3(0f, -0.866f, 0.5f).normalized;
-            var palmNormal = Vector3.left;
+            // 左手が前腕ごと 30° 傾き、さらに Y 軸に 45° 回った任意の姿勢
+            var handRotation = Quaternion.Euler(0f, 45f, -30f);
+            var elbowDir = handRotation * Vector3.down;
+            var palmNormal = handRotation * Vector3.back;
+            var wristPos = new Vector3(0.02f, 1.35f, 0.35f);
+            var leftIndex = wristPos + handRotation * new Vector3(-0.025f, 0.08f, 0f);
+            var leftLittle = wristPos + handRotation * new Vector3(0.024f, 0.075f, 0f);
 
             var inward = WristMenuMath.ComputeInwardSideDirection(
-                leftWrist, elbowDir, palmNormal, headPos, headRight, WristHandSide.Left);
+                elbowDir, palmNormal, leftIndex, leftLittle, WristHandSide.Left);
 
-            // 手のひら法線・腕の向きの両方に直交し、体の中心面（Z=0 側＝-Z＝+headRight）を向く
+            // 手のひら法線・腕の向きの両方に直交し、小指側（index→little）と同じ向きを向く
             Assert.That(Mathf.Abs(Vector3.Dot(inward, palmNormal)), Is.LessThan(1e-4f));
             Assert.That(Mathf.Abs(Vector3.Dot(inward, elbowDir)), Is.LessThan(1e-4f));
-            Assert.That(Vector3.Dot(inward, headRight), Is.GreaterThan(0f));
+            Assert.That(Vector3.Dot(inward, (leftLittle - leftIndex).normalized), Is.GreaterThan(0.95f));
         }
 
         // ------------------------------------------------------------------
