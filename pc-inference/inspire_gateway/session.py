@@ -44,7 +44,6 @@ class Consultation:
         self.record_metric = record_metric
         self.debug_turns = debug_turns
         self.work_context = work_context
-        self.work_summary = ""
         self.context_transcripts: WeakValueDictionary[int, Statement] = WeakValueDictionary()
         self.debug_send_lock: asyncio.Lock | None = None
         self.session_id: str | None = None
@@ -112,14 +111,12 @@ class Consultation:
             self.transcripts.clear()
             self.displayable.clear()
             self.pending_context_replies.clear()
-            self.work_summary = ""
             self.context_transcripts.clear()
             self.used_job_ids.clear()
             self.displayed_turns.clear()
             self.audio = None
 
     def clear_work_context(self):
-        self.work_summary = ""
         self.context_transcripts.clear()
         self.pending_context_replies.clear()
         self.context_generation += 1
@@ -163,8 +160,6 @@ class Consultation:
             await self.error("model_unavailable")
         else:
             self.session_id = hello.session_id
-            if self.work_context is not None:
-                self.work_summary = self.work_context.summary.for_consultation()
             if hello.debug and self.debug_turns is not None:
                 self.debug_send_lock = asyncio.Lock()
             vad = self.inference.vad_factory()
@@ -234,7 +229,10 @@ class Consultation:
         }
 
     async def _generate(self, request: Generate):
-        prompt = make_prompt(request.context, self.work_summary)
+        work_summary = ""
+        if self.work_context is not None:
+            work_summary = self.work_context.summary.for_consultation()
+        prompt = make_prompt(request.context, work_summary)
         dynamic_input = prompt[FIXED_MESSAGE_COUNT:]
         debug_start_ms = 0.0
         if self.debug_turns is not None:

@@ -252,7 +252,7 @@ def test_integration_cancellation(context_gateway, interruption):
     assert current["context"]["purpose"] == (SUMMARY["purpose"] if interruption == "save" else "")
 
 
-def test_context_api_and_consultation_snapshot(context_gateway):
+def test_context_api_and_latest_consultation_summary(context_gateway):
     client, llm, *_ = context_gateway
     assert client.get("/context", headers={"Host": "example.com"}).status_code == 404
     assert client.post("/context", content="{}").status_code == 415
@@ -287,11 +287,14 @@ def test_context_api_and_consultation_snapshot(context_gateway):
             "type": "generate", "job_id": "next", "turn_id": 2, "context": CONTEXT,
         })
         assert socket.receive_json()["type"] == "reply"
-        assert socket.receive_json()["input"] == initial["input"]
+        updated = socket.receive_json()["input"]
+        assert "差し替える" in updated[0]["content"]
+        assert updated[1:] == initial["input"][1:]
+        assert llm.prompts[-1][FIXED_MESSAGE_COUNT:] == updated
+        assert [entry["source"] for entry in state(client)["pending"]] == [
+            "consult_user", "consult_ai",
+        ]
     assert llm.prompts[0][:FIXED_MESSAGE_COUNT] == fixed_messages()
-    assert [entry["source"] for entry in state(client)["pending"]] == [
-        "consult_user", "consult_ai",
-    ]
     cleared = client.post("/context/clear", json={}).json()
     assert not cleared["pending"] and not cleared["processed"]
     assert cleared["context"]["purpose"] == ""
