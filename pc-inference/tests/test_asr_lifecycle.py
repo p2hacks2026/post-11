@@ -105,7 +105,7 @@ def test_twenty_turns_keep_only_current_turn_utterances():
             assert (await wire.received())["code"] == "unknown_utterance"
             wire.send(type="bye", reason="user_closed")
             await asyncio.wait_for(running, 2)
-            assert not consultation.audio.finalized
+            assert consultation.audio is None
         finally:
             inference.close()
 

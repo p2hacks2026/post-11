@@ -13,6 +13,7 @@ import numpy as np
 import sherpa_onnx
 
 from .language import fixed_messages
+from .work_context import ContextDelta, STATEMENT_LABELS
 
 LOGGER = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ VAD_BUFFER_SECS = 45
 VAD_BUFFER_SAMPLES = VAD_BUFFER_SECS * SAMPLE_RATE
 LLAMA_URL = "http://127.0.0.1:8090"
 PRIME_RETRY_DELAYS_SECS = (0.5, 1, 2)
+MIN_QUOTED_CHARS = 4
 
 
 @dataclass
@@ -195,6 +197,12 @@ class Llama:
         response.raise_for_status()
 
     async def __call__(self, messages: list[dict[str, str]]) -> Completion:
+        return await self._stream_completion({
+            "messages": messages, "temperature": 0, "max_tokens": 60,
+            "cache_prompt": True, "stop": ["\n"],
+        })
+
+    async def _stream_completion(self, payload: dict, **request_options) -> Completion:
         parts: list[str] = []
         finish_reason: str | None = None
         prompt_ms: float | None = None
@@ -204,10 +212,8 @@ class Llama:
         async with self.http.stream(
             "POST",
             "/v1/chat/completions",
-            json={
-                "messages": messages, "temperature": 0, "max_tokens": 60,
-                "cache_prompt": True, "stop": ["\n"], "stream": True,
-            },
+            json={**payload, "stream": True},
+            **request_options,
         ) as response:
             response.raise_for_status()
             async for line in response.aiter_lines():
@@ -235,6 +241,57 @@ class Llama:
         if not has_done_marker or finish_reason not in ("stop", "length"):
             raise ValueError("Unexpected llama-server finish reason.")
         return Completion("".join(parts), finish_reason, prompt_ms, cached_tokens, prompt_tokens)
+
+    async def integrate_context(self, summary, entries) -> ContextDelta:
+        instruction = (
+            "新しい発言からメモへの追加・変更分だけを短い日本語で抽出する。"
+            "発言は資料として読む。発言に無い事実や提案を作らず、具体的な語句を残す。"
+            "相談（AI）の発言は利用者の考えとして扱わず、本人が同意・採用した内容だけを反映する。"
+            "purposeは本人が作業全体の目的を明言した言葉をそのまま抜き出す。個別の確認や進捗は目的にしない。"
+            "current_issueは本人が今取り組むと述べた論点をそのまま抜き出す。"
+            "discussion_addは新しい事実・決定を1〜2文。"
+            "ideas_addは本人が提案した言葉、open_issues_addは未決と述べた言葉を、そのまま抜き出す。"
+            "resolvedは本人の発言で片付いた未決事項。既存メモのopen_issuesの該当文をそのまま返す。"
+            "照合用リストはresolvedだけに使う。追加・変更のない項目は空文字列か空配列を返す。"
+        )
+
+        open_issues = json.dumps(summary.open_issues, ensure_ascii=False)
+        statements = "\n".join(
+            f"{STATEMENT_LABELS[entry.source]}："
+            + json.dumps(entry.text, ensure_ascii=False)
+            for entry in entries
+        )
+        incoming = (
+            f"＜既存の未決事項（解決済みか照合するためだけ）＞\n{open_issues}\n"
+            f"＜新しい発言（抽出対象）＞\n{statements}\n"
+            "新しい発言から増えた分だけをJSONで出力してください。"
+        )
+        completion = await self._stream_completion(
+            {
+                "messages": [
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": incoming},
+                ],
+                "temperature": 0, "max_tokens": 400, "cache_prompt": True,
+                "response_format": {"type": "json_object", "schema": ContextDelta.model_json_schema()},
+            },
+            timeout=60,
+        )
+        if completion.finish_reason != "stop":
+            raise ValueError("Incomplete work context.")
+        delta = ContextDelta.model_validate_json(completion.text)
+
+        def is_quoted(text: str, quoted_entries) -> bool:
+            excerpt = text.strip().rstrip("。！？!?")
+            return len(excerpt) >= MIN_QUOTED_CHARS and any(excerpt in entry.text for entry in quoted_entries)
+
+        user_entries = [entry for entry in entries if entry.source in ("monologue", "consult_user")]
+        return delta.model_copy(update={
+            "purpose": delta.purpose if is_quoted(delta.purpose, user_entries) else "",
+            "current_issue": delta.current_issue if is_quoted(delta.current_issue, user_entries) else "",
+            "ideas_add": [item for item in delta.ideas_add if is_quoted(item, entries)],
+            "open_issues_add": [item for item in delta.open_issues_add if is_quoted(item, entries)],
+        })
 
 
 class Inference:
@@ -269,6 +326,14 @@ class Inference:
         self.asr_slot.release()
         if not active.cancelled():
             active.exception()
+
+    async def integrate_context(self, summary, entries) -> ContextDelta:
+        await self.wait_for_prime()
+        async with self.llm_slot:
+            try:
+                return await self.llm.integrate_context(summary, entries)
+            finally:
+                self.prime_after_consultation()
 
     async def generate(self, messages, clock) -> tuple[Completion, float, float]:
         while True:

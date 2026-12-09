@@ -1,0 +1,199 @@
+"""In-memory context, consultation priority, and scheduled integration."""
+import asyncio
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import re
+import time
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+CONTEXT_FIELDS = (
+    ("purpose", "目的"), ("discussion", "議論"), ("current_issue", "論点"),
+    ("ideas", "候補案"), ("open_issues", "未解決"),
+)
+INTEGRATION_INTERVAL_SECS = 60
+INTEGRATION_TIMEOUT_SECS = 60
+INTEGRATION_RETRY_SECS = 300
+MAX_PENDING_CHARS = 2000
+MAX_PROCESSED_STATEMENTS = 50
+MAX_CONSULTATION_CONTEXT_CHARS = 300
+MAX_SUMMARY_FIELD_CHARS = 200
+MAX_SUMMARY_LIST_ITEMS = 8
+MAX_SUMMARY_ITEM_CHARS = 60
+SENTENCE_BOUNDARY = re.compile(r"[。！？!?\n]+|\.(?=\s|$)")
+StatementSource = Literal["monologue", "consult_user", "consult_ai"]
+STATEMENT_LABELS = {"monologue": "独り言", "consult_user": "相談（本人）", "consult_ai": "相談（AI）"}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class WorkSummary(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    purpose: str
+    discussion: str
+    current_issue: str
+    ideas: list[str]
+    open_issues: list[str]
+
+    @classmethod
+    def empty(cls):
+        return cls(purpose="", discussion="", current_issue="", ideas=[], open_issues=[])
+
+    def for_consultation(self) -> str:
+        fields = []
+        for key, label in CONTEXT_FIELDS:
+            value = getattr(self, key)
+            if value:
+                body = "、".join(value) if isinstance(value, list) else value
+                fields.append((label, " ".join(body.split())))
+        if not fields:
+            return ""
+        prefix, suffix = "（これまでの作業：", "）"
+        label_chars = sum(len(label) + 1 for label, _ in fields)
+        separator_chars = len(fields) - 1
+        remaining = MAX_CONSULTATION_CONTEXT_CHARS - len(prefix + suffix) - label_chars - separator_chars
+        parts = []
+        for index, (label, body) in enumerate(fields):
+            excerpt = body[:remaining // (len(fields) - index)]
+            parts.append(f"{label}：{excerpt}")
+            remaining -= len(excerpt)
+        return prefix + "／".join(parts) + suffix
+
+
+class ContextDelta(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    purpose: str
+    current_issue: str
+    discussion_add: str
+    ideas_add: list[str]
+    open_issues_add: list[str]
+    resolved: list[str]
+
+    def apply(self, summary: WorkSummary) -> WorkSummary:
+        resolved = {item.strip() for item in self.resolved} & set(summary.open_issues)
+        return WorkSummary(
+            purpose=self.purpose.strip()[:MAX_SUMMARY_FIELD_CHARS] or summary.purpose,
+            discussion=append_discussion(summary.discussion, self.discussion_add.strip()),
+            current_issue=self.current_issue.strip()[:MAX_SUMMARY_FIELD_CHARS] or summary.current_issue,
+            ideas=merge_items(summary.ideas, self.ideas_add),
+            open_issues=merge_items(summary.open_issues, self.open_issues_add, resolved=resolved),
+        )
+
+
+def append_discussion(current: str, addition: str) -> str:
+    combined = "\n".join(part for part in (current, addition) if part)
+    overflow = len(combined) - MAX_SUMMARY_FIELD_CHARS
+    if overflow <= 0:
+        return combined
+    for boundary in SENTENCE_BOUNDARY.finditer(combined):
+        if overflow <= boundary.end() < len(combined):
+            return combined[boundary.end():].lstrip()
+    # An individual sentence may itself exceed the limit.
+    return combined[-MAX_SUMMARY_FIELD_CHARS:].lstrip()
+
+
+def merge_items(
+    current: list[str], additions: list[str], *, resolved: frozenset[str] | set[str] = frozenset(),
+) -> list[str]:
+    items = (item.strip()[:MAX_SUMMARY_ITEM_CHARS] for item in (*current, *additions))
+    return list(dict.fromkeys(item for item in items if item and item not in resolved))[-MAX_SUMMARY_LIST_ITEMS:]
+
+
+@dataclass(eq=False, frozen=True)
+class Statement:
+    time: str
+    source: StatementSource
+    text: str
+
+
+class WorkContext:
+    def __init__(self):
+        self.summary = WorkSummary.empty()
+        self.pending: deque[Statement] = deque()
+        self.pending_chars = 0
+        self.pending_revision = 0
+        self.failed_attempt = None
+        self.dropped = 0
+        self.processed: deque[Statement] = deque(maxlen=MAX_PROCESSED_STATEMENTS)
+        self.last_integration = None
+        self.integration_task: asyncio.Task | None = None
+        self.consultations = 0
+
+    def append(self, source: StatementSource, text: str, *, replaces=None) -> Statement:
+        if replaces in self.pending:
+            self.pending.remove(replaces)
+            self.pending_chars -= len(replaces.text)
+        statement = Statement(utc_now(), source, text)
+        self.pending.append(statement)
+        self.pending_revision += 1
+        self.pending_chars += len(text)
+        while self.pending_chars > MAX_PENDING_CHARS:
+            self.pending_chars -= len(self.pending.popleft().text)
+            self.dropped += 1
+        return statement
+
+    def cancel_integration(self):
+        if self.integration_task is not None:
+            self.integration_task.cancel()
+
+    def consultation_opened(self):
+        self.consultations += 1
+        self.cancel_integration()
+
+    def consultation_closed(self):
+        self.consultations -= 1
+
+    def start_integration(self, inference) -> None:
+        if self.consultations or self.integration_task is not None or not self.pending or inference is None:
+            return
+        if self.failed_attempt is not None:
+            failed_revision, retry_at = self.failed_attempt
+            if self.pending_revision == failed_revision and time.monotonic() < retry_at:
+                return
+        pending_revision = self.pending_revision
+        task = asyncio.create_task(self._integrate(inference, tuple(self.pending)))
+        self.integration_task = task
+        started_at = time.perf_counter()
+
+        def finish(completed):
+            status = "cancelled" if completed.cancelled() else completed.result()
+            if status == "failed":
+                self.failed_attempt = (pending_revision, time.monotonic() + INTEGRATION_RETRY_SECS)
+            elif status == "success":
+                self.failed_attempt = None
+            self.last_integration = {
+                "time": utc_now(), "status": status,
+                "elapsed_ms": round((time.perf_counter() - started_at) * 1000),
+            }
+            self.integration_task = None
+
+        task.add_done_callback(finish)
+
+    async def _integrate(self, inference, entries):
+        try:
+            async with asyncio.timeout(INTEGRATION_TIMEOUT_SECS):
+                delta = await inference.integrate_context(self.summary, entries)
+                updated_summary = delta.apply(self.summary)
+        except Exception:
+            return "failed"
+        self.summary = updated_summary
+        integrated = set(entries)
+        self.pending = deque(entry for entry in self.pending if entry not in integrated)
+        self.pending_chars = sum(len(entry.text) for entry in self.pending)
+        self.processed.extend(entries)
+        return "success"
+
+    async def integrate_periodically(self, inference):
+        while True:
+            await asyncio.sleep(INTEGRATION_INTERVAL_SECS)
+            try:
+                self.start_integration(inference())
+            except Exception:
+                # Wait for the next tick before trying again.
+                continue

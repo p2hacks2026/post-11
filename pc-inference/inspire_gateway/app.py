@@ -13,6 +13,7 @@ from .metrics import append_metric
 from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
 from .resources import local_only
 from .session import Consultation
+from .work_context import WorkContext
 
 LOGGER = logging.getLogger(__name__)
 
@@ -22,9 +23,10 @@ def create_app(
 ) -> FastAPI:
     models = dict.fromkeys(("vad", "asr"), inference is not None)
     ready_inference = inference
+    work_context = WorkContext()
 
     @asynccontextmanager
-    async def lifespan(_app):
+    async def inference_lifespan():
         nonlocal ready_inference
         if inference is not None:
             try:
@@ -64,6 +66,22 @@ def create_app(
                 await asyncio.to_thread(active_inference.close)
             await llama.http.aclose()
 
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with inference_lifespan():
+            tasks = [
+                asyncio.create_task(work_context.integrate_periodically(lambda: ready_inference)),
+            ]
+            try:
+                yield
+            finally:
+                work_context.cancel_integration()
+                if work_context.integration_task is not None:
+                    tasks.append(work_context.integration_task)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
     app = FastAPI(lifespan=lifespan)
     debug_turns = DebugTurns() if debug else None
     if debug_turns is not None:
@@ -80,10 +98,13 @@ def create_app(
             await websocket.close(code=1008)
             return
         record_metric = partial(append_metric, metrics_dir or local_only() / "metrics")
+        work_context.consultation_opened()
         try:
-            await Consultation(websocket, ready_inference, record_metric, debug_turns).run()
+            await Consultation(websocket, ready_inference, record_metric, debug_turns, work_context).run()
         except WebSocketDisconnect:
             pass
+        finally:
+            work_context.consultation_closed()
 
     return app
 

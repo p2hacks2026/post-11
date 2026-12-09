@@ -72,11 +72,12 @@ def fixed_messages() -> list[dict[str, str]]:
     return messages
 
 
-def make_prompt(context: Context) -> list[dict[str, str]]:
+def make_prompt(context: Context, work_summary: str = "") -> list[dict[str, str]]:
     utterance = context.utterance[-MAX_UTTERANCE_CHARS:]
     if context.work_context:
         work = LINE_BREAK.sub(" ", context.work_context)[:MAX_WORK_CONTEXT_CHARS]
         utterance = f"（いまの作業：{work}）\n{utterance}"
+    summary_messages = [{"role": "user", "content": work_summary}] if work_summary else []
     remaining = MAX_PROMPT_CHARS - len(utterance)
     history_messages = []
     for entry in reversed(context.history):
@@ -86,7 +87,8 @@ def make_prompt(context: Context) -> list[dict[str, str]]:
             content = entry.text[-remaining:]
             history_messages.append({"role": entry.role, "content": content})
             remaining -= len(content)
-    return [*fixed_messages(), *reversed(history_messages), {"role": "user", "content": utterance}]
+    return [*fixed_messages(), *summary_messages, *reversed(history_messages),
+            {"role": "user", "content": utterance}]
 
 
 def _strip_speaker_labels(line: str) -> str:

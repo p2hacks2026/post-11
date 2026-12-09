@@ -3,6 +3,7 @@ import asyncio
 import logging
 import time
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ValidationError
 
@@ -12,6 +13,7 @@ from .language import FALLBACK, FIXED_MESSAGE_COUNT, classify, make_prompt, vali
 from .metrics import displayed_metric
 from .models import Inference
 from .protocol import CLIENT_MESSAGE, Bye, Cancel, Displayed, Generate, Hello, Ping, Transcribe
+from .work_context import Statement, WorkContext
 
 LOGGER = logging.getLogger(__name__)
 BENCHMARK_LOGGER = logging.getLogger("uvicorn.error")
@@ -35,12 +37,15 @@ class ErrorFrame(BaseModel):
 class Consultation:
     def __init__(
         self, websocket, inference: Inference | None, record_metric,
-        debug_turns: DebugTurns | None = None,
+        debug_turns: DebugTurns | None = None, work_context: WorkContext | None = None,
     ):
         self.websocket = websocket
         self.inference = inference
         self.record_metric = record_metric
         self.debug_turns = debug_turns
+        self.work_context = work_context
+        self.work_summary = ""
+        self.context_transcripts: WeakValueDictionary[int, Statement] = WeakValueDictionary()
         self.debug_send_lock: asyncio.Lock | None = None
         self.session_id: str | None = None
         self.ready_at = None
@@ -51,6 +56,7 @@ class Consultation:
         self.transcripts: dict[int, dict] = {}
         self.displayable: dict[str, tuple[dict, dict | None]] = {}
         self.displayed_turns: set[int] = set()
+        self.pending_context_replies: dict[str, tuple[int, str]] = {}
 
     def clock(self) -> float:
         return (time.perf_counter() - self.ready_at) * 1000
@@ -104,6 +110,12 @@ class Consultation:
             self.jobs.clear()
             self.transcripts.clear()
             self.displayable.clear()
+            self.pending_context_replies.clear()
+            self.work_summary = ""
+            self.context_transcripts.clear()
+            self.used_job_ids.clear()
+            self.displayed_turns.clear()
+            self.audio = None
 
     async def _dispatch_text(self, text: str, received_at: float):
         try:
@@ -129,6 +141,7 @@ class Consultation:
             if task is not None:
                 task.cancel()
             self.displayable.pop(message.job_id, None)
+            self.pending_context_replies.pop(message.job_id, None)
         elif isinstance(message, Displayed):
             await self._displayed(message)
         elif isinstance(message, (Transcribe, Generate)):
@@ -143,6 +156,8 @@ class Consultation:
             await self.error("model_unavailable")
         else:
             self.session_id = hello.session_id
+            if self.work_context is not None:
+                self.work_summary = self.work_context.summary.for_consultation()
             if hello.debug and self.debug_turns is not None:
                 self.debug_send_lock = asyncio.Lock()
             vad = self.inference.vad_factory()
@@ -210,7 +225,7 @@ class Consultation:
         }
 
     async def _generate(self, request: Generate):
-        prompt = make_prompt(request.context)
+        prompt = make_prompt(request.context, self.work_summary)
         dynamic_input = prompt[FIXED_MESSAGE_COUNT:]
         debug_start_ms = 0.0
         if self.debug_turns is not None:
@@ -277,7 +292,26 @@ class Consultation:
         elif turn_id in self.transcripts:
             self.displayable[job_id] = (self.transcripts[turn_id], metadata)
         debug_frame = generation[0] if generation is not None else None
-        await self.send(result, debug_frame=debug_frame)
+        if (
+            result["type"] == "reply"
+            and not result["fallback"]
+            and self.work_context is not None
+        ):
+            # A display receipt can arrive while the send is suspended.
+            self.pending_context_replies[job_id] = (turn_id, result["text"])
+        try:
+            await self.send(result, debug_frame=debug_frame)
+        except (Exception, asyncio.CancelledError):
+            self.pending_context_replies.pop(job_id, None)
+            raise
+        if (
+            self.work_context is not None
+            and result["type"] == "transcript"
+            and result["intent"] == "continue"
+        ):
+            self.context_transcripts[turn_id] = self.work_context.append(
+                "consult_user", result["text"], replaces=self.context_transcripts.get(turn_id),
+            )
         if self.debug_turns is None:
             return
         if result["type"] == "transcript":
@@ -295,6 +329,12 @@ class Consultation:
             )
 
     async def _displayed(self, receipt: Displayed):
+        pending = self.pending_context_replies.get(receipt.job_id)
+        if pending is not None and self.work_context is not None:
+            turn_id, reply_text = pending
+            if turn_id == receipt.turn_id:
+                self.pending_context_replies.pop(receipt.job_id)
+                self.work_context.append("consult_ai", reply_text)
         pair = self.displayable.get(receipt.job_id)
         if not pair or pair[0]["turn_id"] != receipt.turn_id:
             return
