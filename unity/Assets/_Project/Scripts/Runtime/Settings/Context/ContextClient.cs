@@ -32,6 +32,7 @@ namespace KomariAR.Settings
         const int k_CloseTimeoutMs = 500;
         const int k_ReceiveBufferBytes = 4096;
         const float k_PingIntervalSeconds = 20f;
+        const float k_PongTimeoutSeconds = 10f;
 
         sealed class ActiveConnection : IDisposable
         {
@@ -118,9 +119,12 @@ namespace KomariAR.Settings
         int m_ActiveConnectionId;
         int m_NextConnectionId;
         bool m_ShouldBeConnected;
+        bool m_IsAppPaused;
         int m_ReconnectFailureCount;
         float m_NextReconnectUnscaledTime;
         float m_NextPingUnscaledTime;
+        bool m_AwaitingPong;
+        float m_PongDeadlineUnscaledTime;
 
         public string EndpointUrl => string.IsNullOrWhiteSpace(m_EndpointUrl)
             ? DefaultEndpointUrl
@@ -155,7 +159,10 @@ namespace KomariAR.Settings
             m_ShouldBeConnected = true;
             m_ReconnectFailureCount = 0;
             HasConnectionFailed = false;
-            BeginConnectAttempt();
+            m_AwaitingPong = false;
+
+            if (!m_IsAppPaused)
+                BeginConnectAttempt();
         }
 
         /// <summary>タブ非表示時などに呼び出し、接続と再接続待ちを止める。</summary>
@@ -164,6 +171,7 @@ namespace KomariAR.Settings
             m_ShouldBeConnected = false;
             m_ReconnectFailureCount = 0;
             HasConnectionFailed = false;
+            m_AwaitingPong = false;
 
             StopActiveConnection();
             ClearQueuedActions();
@@ -188,18 +196,51 @@ namespace KomariAR.Settings
             while (m_MainThreadActions.TryDequeue(out var action))
                 action?.Invoke();
 
-            if (!m_ShouldBeConnected)
+            if (!m_ShouldBeConnected || m_IsAppPaused)
                 return;
 
-            if (ConnectionState == ContextConnectionState.Connected &&
-                Time.unscaledTime >= m_NextPingUnscaledTime)
+            if (ConnectionState == ContextConnectionState.Connected)
             {
-                m_NextPingUnscaledTime = Time.unscaledTime + k_PingIntervalSeconds;
-                TrySendJson(ContextMessages.BuildPing());
+                if (m_AwaitingPong && Time.unscaledTime >= m_PongDeadlineUnscaledTime)
+                {
+                    TriggerPongTimeoutReconnect();
+                    return;
+                }
+
+                if (Time.unscaledTime >= m_NextPingUnscaledTime)
+                {
+                    m_NextPingUnscaledTime = Time.unscaledTime + k_PingIntervalSeconds;
+                    if (TrySendJson(ContextMessages.BuildPing()))
+                    {
+                        m_AwaitingPong = true;
+                        m_PongDeadlineUnscaledTime = Time.unscaledTime + k_PongTimeoutSeconds;
+                    }
+                }
             }
             else if (ConnectionState == ContextConnectionState.Reconnecting &&
                      Time.unscaledTime >= m_NextReconnectUnscaledTime)
             {
+                BeginConnectAttempt();
+            }
+        }
+
+        void OnApplicationPause(bool paused)
+        {
+            m_IsAppPaused = paused;
+            if (!m_ShouldBeConnected)
+                return;
+
+            if (paused)
+            {
+                m_AwaitingPong = false;
+                StopActiveConnection();
+                ClearQueuedActions();
+                SetConnectionState(ContextConnectionState.Disconnected);
+            }
+            else
+            {
+                m_ReconnectFailureCount = 0;
+                HasConnectionFailed = false;
                 BeginConnectAttempt();
             }
         }
@@ -217,6 +258,7 @@ namespace KomariAR.Settings
         void BeginConnectAttempt()
         {
             StopActiveConnection();
+            m_AwaitingPong = false;
 
             var connectionId = Interlocked.Increment(ref m_NextConnectionId);
             var connection = new ActiveConnection(connectionId);
@@ -230,6 +272,22 @@ namespace KomariAR.Settings
 
             var endpoint = EndpointUrl;
             _ = Task.Run(() => RunConnectionAsync(connection, endpoint));
+        }
+
+        void TriggerPongTimeoutReconnect()
+        {
+            int timedOutId;
+            ActiveConnection previous;
+            lock (m_ConnectionLock)
+            {
+                timedOutId = m_ActiveConnectionId;
+                previous = m_ActiveConnection;
+            }
+
+            m_AwaitingPong = false;
+            previous?.RequestStop();
+            if (timedOutId != 0)
+                HandleConnectionLost(timedOutId, "PongTimeout");
         }
 
         bool TrySendJson(string json)
@@ -270,7 +328,7 @@ namespace KomariAR.Settings
             {
                 if (!Uri.TryCreate(endpointUrl, UriKind.Absolute, out var uri))
                 {
-                    EnqueueIfActiveId(connection.Id, () => HandleConnectionLost(connection.Id));
+                    EnqueueIfActiveId(connection.Id, () => HandleConnectionLost(connection.Id, "InvalidUri"));
                     return;
                 }
 
@@ -290,9 +348,10 @@ namespace KomariAR.Settings
                         true,
                         token).ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    EnqueueIfActiveId(connection.Id, () => HandleConnectionLost(connection.Id));
+                    var errorType = ex.GetType().Name;
+                    EnqueueIfActiveId(connection.Id, () => HandleConnectionLost(connection.Id, errorType));
                     return;
                 }
 
@@ -312,7 +371,7 @@ namespace KomariAR.Settings
                 }
 
                 await TryCloseSocketGracefullyAsync(connection.Socket).ConfigureAwait(false);
-                EnqueueIfActiveId(connection.Id, () => HandleConnectionLost(connection.Id));
+                EnqueueIfActiveId(connection.Id, () => HandleConnectionLost(connection.Id, null));
             }
             finally
             {
@@ -446,13 +505,14 @@ namespace KomariAR.Settings
             if (!m_ShouldBeConnected || !IsActiveConnectionId(connectionId))
                 return;
 
-            m_ReconnectFailureCount = 0;
+            // バックオフ回数は最初の state を受信した時点で戻す（直後切断での連打を防ぐ）。
             HasConnectionFailed = false;
+            m_AwaitingPong = false;
             m_NextPingUnscaledTime = Time.unscaledTime + k_PingIntervalSeconds;
             SetConnectionState(ContextConnectionState.Connected);
         }
 
-        void HandleConnectionLost(int connectionId)
+        void HandleConnectionLost(int connectionId, string diagnosticErrorType)
         {
             if (!m_ShouldBeConnected)
                 return;
@@ -467,9 +527,13 @@ namespace KomariAR.Settings
                     m_ActiveConnection = null;
             }
 
+            if (m_ReconnectFailureCount == 0 && !string.IsNullOrEmpty(diagnosticErrorType))
+                Debug.LogWarning($"[KomariAR] ContextClient: PC への接続に失敗しました ({diagnosticErrorType})");
+
             var delaySeconds = ContextMessages.GetReconnectDelaySeconds(m_ReconnectFailureCount);
             m_ReconnectFailureCount++;
             HasConnectionFailed = true;
+            m_AwaitingPong = false;
             m_NextReconnectUnscaledTime = Time.unscaledTime + delaySeconds;
             SetConnectionState(ContextConnectionState.Reconnecting);
         }
@@ -479,12 +543,17 @@ namespace KomariAR.Settings
             if (!m_ShouldBeConnected || !IsActiveConnectionId(connectionId))
                 return;
 
+            // サーバーから何らかの応答が届いたら接続生存とみなす。
+            m_AwaitingPong = false;
+
             if (!ContextMessages.TryParse(json, out var message))
                 return;
 
             switch (message)
             {
                 case ContextStateMessage state:
+                    m_ReconnectFailureCount = 0;
+                    HasConnectionFailed = false;
                     StateReceived?.Invoke(state);
                     break;
                 case ContextSavedMessage saved:
