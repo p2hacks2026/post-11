@@ -59,6 +59,8 @@ namespace KomariAR
         public float lostGraceSeconds = 0.5f;
         /// <summary>反応したあと、手が顔から離れたのがこの秒数見えたら、次の反応を許す。</summary>
         public float releaseSeconds = 0.5f;
+        /// <summary>相談の窓が閉じてから、この秒数は反応しない。</summary>
+        public float cooldownSeconds = 60f;
     }
 
     /// <summary>頭の位置と向き。</summary>
