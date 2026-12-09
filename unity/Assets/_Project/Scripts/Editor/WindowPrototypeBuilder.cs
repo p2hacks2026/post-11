@@ -609,8 +609,8 @@ namespace KomariAR.EditorTools
             var passthrough = rig.AddComponent<PassthroughController>();
             var passthroughSo = new SerializedObject(passthrough);
             passthroughSo.FindProperty("m_Camera").objectReferenceValue = cam;
-            // 背景があるときはパススルーを切って始める(パススルー中は背景が見えないため)。
-            passthroughSo.FindProperty("m_EnableOnStart").boolValue = skybox == null;
+            // 起動時は MR（パススルー有効）を基本とする。VR への切り替え時にスカイボックスを表示する。
+            passthroughSo.FindProperty("m_EnableOnStart").boolValue = true;
             passthroughSo.ApplyModifiedPropertiesWithoutUndo();
 
 #if KOMARI_PICO_SDK
