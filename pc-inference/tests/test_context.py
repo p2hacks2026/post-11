@@ -8,7 +8,7 @@ import httpx
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from inspire_gateway import work_context
+from inspire_gateway import context_socket, work_context
 from inspire_gateway.app import create_app
 from inspire_gateway.language import FIXED_MESSAGE_COUNT, fixed_messages, make_prompt
 from inspire_gateway.models import Completion, Inference, Llama
@@ -181,6 +181,27 @@ def test_context_socket_save_and_conflict(context_gateway):
             assert updated["context"] == response.json()["context"]
 
 
+def test_context_socket_save_ignores_updated_at(context_gateway):
+    client, *_ = context_gateway
+    with client.websocket_connect(CONTEXT_SOCKET) as socket:
+        initial = hello_context(socket)
+        edit = {
+            "type": "save",
+            "revision": initial["revision"],
+            "context": {**initial["context"], "updated_at": "client timestamp"},
+        }
+        socket.send_json({**edit, "context": {**edit["context"], "unexpected": None}})
+        assert socket.receive_json() == {"type": "error", "code": "bad_request"}
+        socket.send_json(edit)
+        revision = initial["revision"] + 1
+        assert socket.receive_json() == {"type": "saved", "revision": revision}
+        saved = socket.receive_json()
+        assert saved["type"] == "state"
+        assert saved["revision"] == revision
+        assert saved["context"]["updated_at"] != edit["context"]["updated_at"]
+        assert saved["context"] == state(client)["context"]
+
+
 def test_context_socket_integrate(context_gateway):
     client, *_, context = context_gateway
     client.portal.call(context.append, "monologue", "sample")
@@ -196,6 +217,14 @@ def test_context_socket_bad_requests_keep_connection_open(context_gateway):
     with client.websocket_connect(CONTEXT_SOCKET) as socket:
         socket.send_json({"type": "ping"})
         assert socket.receive_json() == error
+        for hello_message in (
+            {"type": "hello"},
+            {"type": "hello", "v": "1"},
+            {"type": "hello", "v": 1.0},
+            {"type": "hello", "v": True},
+        ):
+            socket.send_json(hello_message)
+            assert socket.receive_json() == error
         initial = hello_context(socket)
         for message in ("{", '{"type":"unknown"}', '{"type":"save","revision":true,"context":{}}'):
             socket.send_text(message)
@@ -212,6 +241,15 @@ def test_context_socket_rejects_unsupported_version(context_gateway):
     with client.websocket_connect(CONTEXT_SOCKET) as socket:
         socket.send_json({"type": "hello", "v": 2})
         assert socket.receive_json() == {"type": "error", "code": "unsupported_version"}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            socket.receive_json()
+        assert closed.value.code == 1008
+
+
+def test_context_socket_closes_when_hello_times_out(context_gateway, monkeypatch):
+    client, *_ = context_gateway
+    monkeypatch.setattr(context_socket, "HELLO_TIMEOUT_SECONDS", 0.01)
+    with client.websocket_connect(CONTEXT_SOCKET) as socket:
         with pytest.raises(WebSocketDisconnect) as closed:
             socket.receive_json()
         assert closed.value.code == 1008
