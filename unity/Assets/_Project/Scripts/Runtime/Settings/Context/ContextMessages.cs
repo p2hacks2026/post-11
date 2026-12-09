@@ -396,7 +396,24 @@ namespace KomariAR.Settings
             return result;
         }
 
-        /// <summary>文字列を指定文字数以内に切り詰める（サロゲートペアの分断を避ける）。</summary>
+        /// <summary>Unicode コードポイント数を返す（PC 側 Python の len() と一致させる）。</summary>
+        public static int CountCodePoints(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return 0;
+
+            var count = 0;
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                    i++;
+                count++;
+            }
+
+            return count;
+        }
+
+        /// <summary>文字列を指定コードポイント数以内に切り詰める（サロゲートペアの分断を避ける）。</summary>
         public static string TruncateText(string value, int maxLength, out bool wasTruncated)
         {
             wasTruncated = false;
@@ -409,14 +426,23 @@ namespace KomariAR.Settings
                 return string.Empty;
             }
 
-            if (value.Length <= maxLength)
-                return value;
+            var codePoints = 0;
+            for (var i = 0; i < value.Length; i++)
+            {
+                var step = char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])
+                    ? 2
+                    : 1;
+                if (codePoints >= maxLength)
+                {
+                    wasTruncated = true;
+                    return value.Substring(0, i);
+                }
 
-            wasTruncated = true;
-            var cutLength = maxLength;
-            if (cutLength > 0 && char.IsHighSurrogate(value[cutLength - 1]))
-                cutLength--;
-            return value.Substring(0, cutLength);
+                codePoints++;
+                i += step - 1;
+            }
+
+            return value;
         }
 
         /// <summary>既存の文章の末尾に新しい発話を追記し、上限 200 文字以内に収める。</summary>
@@ -501,6 +527,20 @@ namespace KomariAR.Settings
                     return "モデルの準備中です";
                 default:
                     return string.Empty;
+            }
+        }
+
+        /// <summary>サーバーからの error.code を日本語メッセージへ変換する。</summary>
+        public static string FormatErrorCode(string code)
+        {
+            switch (code)
+            {
+                case "bad_request":
+                    return "送信内容が正しくないため操作できませんでした";
+                case "unsupported_version":
+                    return "PC 側とバージョンが合いません";
+                default:
+                    return "操作に失敗しました";
             }
         }
 
@@ -776,6 +816,177 @@ namespace KomariAR.Settings
             }
 
             return false;
+        }
+    }
+
+    /// <summary>
+    /// コンテキスト編集モードの下書き・版（revision）・保存中・衝突・タブ非表示時の保持を管理する純粋 C# 状態機械。
+    /// </summary>
+    public sealed class ContextEditState
+    {
+        public const string ServerUpdatedNotice = "PC で更新されました。保存すると上書きします";
+        public const string ConflictRetryNotice = "もう一度保存すると上書きします";
+        public const string DraftResumedNotice = "未保存の編集を再開しました";
+
+        public bool IsEditing { get; private set; }
+        public bool HasDraftChanges { get; private set; }
+        public bool IsSaving { get; private set; }
+        public int BaseRevision { get; private set; }
+        public int SessionToken { get; private set; }
+        public ContextStateMessage LatestServerState { get; private set; }
+        public ContextDocument Draft { get; private set; }
+
+        public ContextDocument GetDisplayedDocument()
+        {
+            if (IsEditing && Draft != null)
+                return Draft;
+
+            if (LatestServerState != null && LatestServerState.Context != null)
+                return LatestServerState.Context;
+
+            return new ContextDocument();
+        }
+
+        /// <summary>編集を開始する。既に編集中なら true を返す。</summary>
+        public bool BeginEdit(bool isConnected)
+        {
+            if (IsEditing)
+                return true;
+
+            if (!isConnected || LatestServerState == null)
+                return false;
+
+            IsEditing = true;
+            HasDraftChanges = false;
+            IsSaving = false;
+            SessionToken++;
+            BaseRevision = LatestServerState.Revision;
+            Draft = LatestServerState.Context != null
+                ? LatestServerState.Context.Clone()
+                : new ContextDocument();
+            return true;
+        }
+
+        /// <summary>未変更のまま編集パネルを閉じたときに編集モードを終了する。</summary>
+        public void EndEditIfUnmodified()
+        {
+            if (IsEditing && !HasDraftChanges)
+                ResetEdit();
+        }
+
+        /// <summary>音声認識結果を下書きへ反映してよいか（保存中・セッション不一致は拒否）。</summary>
+        public bool CanApplyVoiceResult(int capturedSessionToken)
+        {
+            return IsEditing && !IsSaving && Draft != null && capturedSessionToken == SessionToken;
+        }
+
+        public void MarkDraftChanged()
+        {
+            if (IsEditing)
+                HasDraftChanges = true;
+        }
+
+        /// <summary>保存送信を開始できるか（音声聞き取り・認識中は不可）。</summary>
+        public bool CanStartSave(bool isConnected, bool isVoiceBusy)
+        {
+            return IsEditing && !IsSaving && !isVoiceBusy && Draft != null && isConnected;
+        }
+
+        /// <summary>保存送信を開始し、送信後に遅れて届く認識結果を弾くためトークンを進める。</summary>
+        public void MarkSaveStarted()
+        {
+            IsSaving = true;
+            SessionToken++;
+        }
+
+        public void MarkSaveFailedToSend()
+        {
+            IsSaving = false;
+        }
+
+        /// <summary>サーバーから state を受けたときの遷移。ユーザーへ出す警告文があれば返す。</summary>
+        public string OnStateReceived(ContextStateMessage state)
+        {
+            LatestServerState = state;
+            if (state == null || !IsEditing || IsSaving)
+                return null;
+
+            if (!HasDraftChanges)
+            {
+                BaseRevision = state.Revision;
+                Draft = state.Context != null ? state.Context.Clone() : new ContextDocument();
+                return null;
+            }
+
+            if (state.Revision != BaseRevision)
+            {
+                BaseRevision = state.Revision;
+                return ServerUpdatedNotice;
+            }
+
+            return null;
+        }
+
+        /// <summary>saved を受けたときの遷移。</summary>
+        public void OnSavedReceived(ContextSavedMessage saved)
+        {
+            IsSaving = false;
+            if (LatestServerState != null && Draft != null && saved != null)
+            {
+                LatestServerState = new ContextStateMessage(
+                    saved.Revision,
+                    Draft.Clone(),
+                    LatestServerState.Integrating,
+                    LatestServerState.Consulting,
+                    LatestServerState.Listening,
+                    LatestServerState.PendingCount,
+                    LatestServerState.LastIntegration);
+            }
+
+            ResetEdit();
+        }
+
+        /// <summary>conflict を受けたときの遷移。下書きを残し、版を最新へ進める。</summary>
+        public string OnConflictReceived(ContextConflictMessage conflict)
+        {
+            IsSaving = false;
+            if (!IsEditing || Draft == null)
+                return null;
+
+            if (conflict != null)
+                BaseRevision = conflict.Revision;
+
+            return ConflictRetryNotice;
+        }
+
+        public void OnErrorOrDisconnect()
+        {
+            IsSaving = false;
+        }
+
+        /// <summary>タブが隠れたとき：未保存の下書きは保持し、未変更なら編集を閉じる。</summary>
+        public void OnTabHidden()
+        {
+            IsSaving = false;
+            SessionToken++;
+            if (!HasDraftChanges)
+                ResetEdit();
+        }
+
+        /// <summary>タブ再表示時：保持中の下書きがあれば再開案内を返す。</summary>
+        public string OnTabShown()
+        {
+            return IsEditing && HasDraftChanges ? DraftResumedNotice : null;
+        }
+
+        /// <summary>編集モードを完全に終了し、下書きを破棄する。</summary>
+        public void ResetEdit()
+        {
+            IsEditing = false;
+            HasDraftChanges = false;
+            IsSaving = false;
+            SessionToken++;
+            Draft = null;
         }
     }
 }
