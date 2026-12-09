@@ -345,6 +345,62 @@ namespace Inspire.Consult.Core
             UnsubscribeClient();
         }
 
+        internal string[] CopyExternalMicHolders()
+        {
+            if (_externalMicHolders.Count == 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            var holders = new string[_externalMicHolders.Count];
+            _externalMicHolders.CopyTo(holders);
+            return holders;
+        }
+
+        internal void RestoreRuntimeState(
+            bool micConsent,
+            bool sendToPcConsent,
+            bool isUserRecordingEnabled,
+            IReadOnlyCollection<string> externalMicHolders)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            MicConsent = micConsent;
+            SendToPcConsent = sendToPcConsent;
+            AddExternalMicHolders(externalMicHolders);
+
+            if (isUserRecordingEnabled && HasFullConsent)
+            {
+                IsUserRecordingEnabled = true;
+                if (!IsPausedForExternalMic)
+                {
+                    BeginConnect(clearConnectionError: true);
+                    return;
+                }
+            }
+
+            NotifySnapshotChanged();
+        }
+
+        private void AddExternalMicHolders(IReadOnlyCollection<string> externalMicHolders)
+        {
+            if (externalMicHolders == null)
+            {
+                return;
+            }
+
+            foreach (var holderKey in externalMicHolders)
+            {
+                if (!string.IsNullOrWhiteSpace(holderKey))
+                {
+                    _externalMicHolders.Add(holderKey);
+                }
+            }
+        }
+
         private void BeginConnect(bool clearConnectionError)
         {
             _nextReconnectAtMs = null;

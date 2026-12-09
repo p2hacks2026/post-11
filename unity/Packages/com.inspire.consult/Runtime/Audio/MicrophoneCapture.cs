@@ -6,7 +6,12 @@ using UnityEngine.Android;
 
 namespace Inspire.Consult.Audio
 {
-    public sealed class MicrophoneCapture : IAudioCapture
+    public interface IMicrophoneYieldable
+    {
+        void StopCapturePreservingExternalRecording(string externalDeviceName = null);
+    }
+
+    public sealed class MicrophoneCapture : IAudioCapture, IMicrophoneYieldable
     {
         private const int RequestedFrequency = PcmResampler.TargetSampleRate;
         private const int BufferLengthSeconds = 2;
@@ -60,7 +65,43 @@ namespace Inspire.Consult.Audio
 #if UNITY_ANDROID && !UNITY_EDITOR
             _permissionPending = false;
 #endif
-            StopRecordingInternal();
+            StopRecordingInternal(endMicrophoneDevice: true);
+        }
+
+        public void StopCapturePreservingExternalRecording(string externalDeviceName = null)
+        {
+            _captureRequested = false;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _permissionPending = false;
+#endif
+            // VoiceInput.Listen() は既定マイク（null）で録音を開始する。
+            // 同一デバイスと確実に言えるとき（マイクが 1 台だけ、またはデバイス名一致）だけ End を省き、
+            // 別デバイスが録音中のまま残るのを防ぐ。
+            var shouldEndMicrophoneDevice = !ShouldPreserveExternalRecording(
+                _activeDevice,
+                externalDeviceName,
+                Microphone.devices);
+            StopRecordingInternal(endMicrophoneDevice: shouldEndMicrophoneDevice);
+        }
+
+        internal static bool ShouldPreserveExternalRecording(
+            string activeDevice,
+            string externalDeviceName,
+            string[] availableDevices)
+        {
+            if (availableDevices != null && availableDevices.Length == 1)
+            {
+                return true;
+            }
+
+            var isActiveEmpty = string.IsNullOrEmpty(activeDevice);
+            var isExternalEmpty = string.IsNullOrEmpty(externalDeviceName);
+            if (isActiveEmpty || isExternalEmpty)
+            {
+                return isActiveEmpty && isExternalEmpty;
+            }
+
+            return string.Equals(activeDevice, externalDeviceName, StringComparison.Ordinal);
         }
 
         public void Tick()
@@ -136,7 +177,7 @@ namespace Inspire.Consult.Audio
 
         private void BeginRecordingInternal()
         {
-            StopRecordingInternal();
+            StopRecordingInternal(endMicrophoneDevice: true);
 
             var devices = Microphone.devices;
             if (devices == null || devices.Length == 0)
@@ -162,11 +203,11 @@ namespace Inspire.Consult.Audio
             }
         }
 
-        private void StopRecordingInternal()
+        private void StopRecordingInternal(bool endMicrophoneDevice)
         {
             if (_clip != null)
             {
-                if (Microphone.IsRecording(_activeDevice))
+                if (endMicrophoneDevice && Microphone.IsRecording(_activeDevice))
                 {
                     Microphone.End(_activeDevice);
                 }

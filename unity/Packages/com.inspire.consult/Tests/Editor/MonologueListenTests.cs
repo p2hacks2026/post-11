@@ -407,6 +407,63 @@ namespace Inspire.Consult.Tests.Editor
         }
 
         [Test]
+        public void AppPause_StopsRecordingAndReconnectsOnResume()
+        {
+            var host = new GameObject("TestMonologueController");
+            try
+            {
+                var clock = new FakeClock(1000);
+                var client = new RecordingListenClient();
+                var capture = new StubAudioCapture();
+                var controller = host.AddComponent<MonologueListenController>();
+                controller.SetClock(clock);
+                controller.SetClient(client);
+                controller.SetAudioCapture(capture);
+
+                controller.GrantConsent();
+                Assert.That(controller.StartListening(), Is.True);
+                var firstSessionId = controller.CurrentSessionId;
+                client.RaiseReady(firstSessionId, clock.NowMs);
+                capture.EmitChunk(new byte[] { 1, 2 });
+                Assert.That(controller.CurrentState, Is.EqualTo(MonologueListenState.Recording));
+                Assert.That(capture.IsCapturing, Is.True);
+                Assert.That(client.SentAudioChunks.Count, Is.EqualTo(1));
+
+                var onApplicationPause = typeof(MonologueListenController).GetMethod(
+                    "OnApplicationPause",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.That(onApplicationPause, Is.Not.Null);
+
+                onApplicationPause.Invoke(controller, new object[] { true });
+                Assert.That(controller.CurrentState, Is.EqualTo(MonologueListenState.Stopped));
+                Assert.That(controller.IsUserRecordingEnabled, Is.True);
+                Assert.That(controller.IsPausedForExternalMic, Is.True);
+                Assert.That(capture.IsCapturing, Is.False);
+                Assert.That(client.SentMessages.OfType<ByeMessage>().Count(), Is.EqualTo(1));
+
+                capture.EmitChunk(new byte[] { 3, 4 });
+                Assert.That(client.SentAudioChunks.Count, Is.EqualTo(1));
+
+                onApplicationPause.Invoke(controller, new object[] { false });
+                Assert.That(controller.IsPausedForExternalMic, Is.False);
+                Assert.That(controller.CurrentState, Is.EqualTo(MonologueListenState.Connecting));
+                Assert.That(client.ConnectCount, Is.EqualTo(2));
+
+                var secondSessionId = controller.CurrentSessionId;
+                Assert.That(secondSessionId, Is.Not.EqualTo(firstSessionId));
+                client.RaiseReady(secondSessionId, clock.NowMs);
+                Assert.That(controller.CurrentState, Is.EqualTo(MonologueListenState.Recording));
+                Assert.That(capture.IsCapturing, Is.True);
+                capture.EmitChunk(new byte[] { 5, 6 });
+                Assert.That(client.SentAudioChunks.Count, Is.EqualTo(2));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(host);
+            }
+        }
+
+        [Test]
         public void ConnectingWithoutReady_EntersReconnectWaitAfterFiveSeconds()
         {
             var clock = new FakeClock(1000);
@@ -516,6 +573,56 @@ namespace Inspire.Consult.Tests.Editor
 
             var bye = client.SentMessages.OfType<ByeMessage>().Single();
             Assert.That(bye.reason, Is.EqualTo(ConsultByeReasons.Error));
+        }
+
+        [Test]
+        public void SetClientWhileRecording_PreservesRecordingStateAndReconnects()
+        {
+            var host = new GameObject("TestMonologueControllerSetClient");
+            try
+            {
+                var clock = new FakeClock(1000);
+                var firstClient = new RecordingListenClient();
+                var secondClient = new RecordingListenClient();
+                var capture = new StubAudioCapture();
+                var snapshots = new List<MonologueListenSnapshot>();
+
+                var controller = host.AddComponent<MonologueListenController>();
+                controller.SetClock(clock);
+                controller.SetClient(firstClient);
+                controller.SetAudioCapture(capture);
+                controller.OnSnapshotChanged += snapshots.Add;
+
+                controller.GrantConsent();
+                Assert.That(controller.StartListening(), Is.True);
+                firstClient.RaiseReady(controller.CurrentSessionId, clock.NowMs);
+                capture.EmitChunk(new byte[] { 1, 2 });
+                Assert.That(controller.CurrentState, Is.EqualTo(MonologueListenState.Recording));
+                Assert.That(controller.IsUserRecordingEnabled, Is.True);
+                Assert.That(firstClient.SentAudioChunks.Count, Is.EqualTo(1));
+
+                snapshots.Clear();
+                controller.SetClient(secondClient);
+
+                Assert.That(controller.HasFullConsent, Is.True);
+                Assert.That(controller.IsUserRecordingEnabled, Is.True);
+                Assert.That(controller.CurrentState, Is.EqualTo(MonologueListenState.Connecting));
+                Assert.That(secondClient.ConnectCount, Is.EqualTo(1));
+                Assert.That(firstClient.SentMessages.OfType<ByeMessage>().Count(), Is.EqualTo(1));
+                Assert.That(snapshots.Count, Is.GreaterThanOrEqualTo(1));
+                Assert.That(snapshots.Last().State, Is.EqualTo(MonologueListenState.Connecting));
+                Assert.That(snapshots.Last().IsUserRecordingEnabled, Is.True);
+
+                secondClient.RaiseReady(controller.CurrentSessionId, clock.NowMs);
+                Assert.That(controller.CurrentState, Is.EqualTo(MonologueListenState.Recording));
+                Assert.That(capture.IsCapturing, Is.True);
+                capture.EmitChunk(new byte[] { 3, 4 });
+                Assert.That(secondClient.SentAudioChunks.Count, Is.EqualTo(1));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(host);
+            }
         }
     }
 }
