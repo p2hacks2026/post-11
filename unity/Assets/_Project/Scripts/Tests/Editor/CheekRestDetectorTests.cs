@@ -169,6 +169,34 @@ namespace KomariAR.Tests.Editor
         }
 
         [Test]
+        public void InterruptionBetweenSamplesIsNotCounted()
+        {
+            double start = NextTime;
+            Run(2, Hand(LeftCheek));
+            Step(Interrupted(Hand(LeftCheek)), default);
+            Assert.That(_detector.Left.HoldSeconds, Is.EqualTo(0.9f).Within(Tolerance));
+
+            Run(3, Hand(LeftCheek));
+            Assert.That(_fires.Count, Is.EqualTo(1));
+            // 2.0 秒から 2.1 秒のあいだは数えないので、0.1 秒遅れる。やり直しにはならない。
+            Assert.That(_fires[0].Time - start, Is.EqualTo(4.1).Within(Tolerance));
+        }
+
+        [Test]
+        public void RepeatedInterruptionsSlowDownHold()
+        {
+            double start = NextTime;
+            for (int i = 0; i < 100; i++)
+            {
+                var hand = Hand(LeftCheek);
+                Step(i % 2 == 1 ? Interrupted(hand) : hand, default);
+            }
+            Assert.That(_fires.Count, Is.EqualTo(1));
+            // 止まってから（1.0 秒後）、半分の間隔しか数えないので、3 秒ではなく 6 秒かかる。
+            Assert.That(_fires[0].Time - start, Is.EqualTo(7.0).Within(Tolerance));
+        }
+
+        [Test]
         public void LongLossRestarts()
         {
             Run(2, Hand(LeftCheek));
@@ -317,6 +345,12 @@ namespace KomariAR.Tests.Editor
                 Palm = palm,
                 Wrist = palm - new Vector3(0f, wristDrop, 0f),
             };
+        }
+
+        private static HandSample Interrupted(HandSample hand)
+        {
+            hand.Interrupted = true;
+            return hand;
         }
 
         private void Run(double seconds, HandSample left, HandSample right = default)

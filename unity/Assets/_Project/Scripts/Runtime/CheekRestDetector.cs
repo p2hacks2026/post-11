@@ -82,6 +82,8 @@ namespace KomariAR
         public bool IsTracked;
         public Vector3 Wrist;
         public Vector3 Palm;
+        /// <summary>前回の判定から今回までのあいだに、手首か手のひらが一度でも取れなくなった。</summary>
+        public bool Interrupted;
     }
 
     public enum CheekRestHand
@@ -202,6 +204,10 @@ namespace KomariAR
                     _wasStill = false;
                     return Finish(ref status, fired: false);
                 }
+
+                // 判定のあいだに一瞬消えていたら、前回からの時間は数えない（猶予より短いので、やり直しにはしない）。
+                if (hand.Interrupted)
+                    _wasStill = false;
 
                 var palmFromHead = Vector3.Transform(hand.Palm - headPosition, toHead);
                 status.PalmFromHead = palmFromHead;
