@@ -394,7 +394,7 @@ namespace KomariAR.EditorTools
 
             var so = new SerializedObject(catalog);
             var entriesProp = so.FindProperty("m_Entries");
-            if (created || entriesProp.arraySize == 0)
+            if (skyboxMaterial != null && (created || entriesProp.arraySize == 0))
             {
                 entriesProp.arraySize = 1;
                 var first = entriesProp.GetArrayElementAtIndex(0);
@@ -403,7 +403,7 @@ namespace KomariAR.EditorTools
                 so.ApplyModifiedPropertiesWithoutUndo();
                 EditorUtility.SetDirty(catalog);
             }
-            else if (skyboxMaterial != null)
+            else if (skyboxMaterial != null && entriesProp.arraySize > 0)
             {
                 var first = entriesProp.GetArrayElementAtIndex(0);
                 var matProp = first.FindPropertyRelative("skyboxMaterial");

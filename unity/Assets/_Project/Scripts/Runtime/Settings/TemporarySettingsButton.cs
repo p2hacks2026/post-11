@@ -5,7 +5,7 @@ namespace KomariAR.Settings
 {
     /// <summary>
     /// 手首ジェスチャー導入前の仮の「設定」ボタン。
-    /// 視界の左下（頭の 0.45 m 先）に浮かべ、頭の向きへゆっくり追従する。
+    /// 視界の右下（頭の 0.45 m 先）に浮かべ、頭の向きへゆっくり追従する。
     /// 押すときに逃げないよう、小さな首振りにはデッドゾーンを設ける。
     /// </summary>
     [DisallowMultipleComponent]
@@ -18,13 +18,13 @@ namespace KomariAR.Settings
         [SerializeField] Button m_Button = null;
         [SerializeField] Image m_AccentDot = null;
 
-        [Header("視界左下の配置")]
+        [Header("視界右下の配置")]
         [Tooltip("頭からの 3D 距離 [m]")]
         [SerializeField, Min(0.2f)] float m_Distance = 0.45f;
-        [Tooltip("正面からの水平角 [度]。マイナスで左")]
-        [SerializeField] float m_YawDegrees = -22f;
+        [Tooltip("正面からの水平角 [度]。プラスで右")]
+        [SerializeField] float m_YawDegrees = 32f;
         [Tooltip("目線からの高さのずれ [m]。マイナスで下")]
-        [SerializeField] float m_HeightOffset = -0.14f;
+        [SerializeField] float m_HeightOffset = -0.24f;
 
         [Header("追従")]
         [Tooltip("この角度以内の首振りではボタンを動かさない [度]（指で押しやすくするため）")]

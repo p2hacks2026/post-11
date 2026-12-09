@@ -19,6 +19,21 @@ namespace KomariAR.Settings
             public GameObject ActiveIndicator;
             public RectTransform PageRoot;
             public bool Built;
+            public bool BuildFailed;
+        }
+
+        readonly struct DiscoveredPage
+        {
+            public readonly ISettingsPage Page;
+            public readonly int Order;
+            public readonly string Title;
+
+            public DiscoveredPage(ISettingsPage page, int order, string title)
+            {
+                Page = page;
+                Order = order;
+                Title = title;
+            }
         }
 
         [Header("参照")]
@@ -41,7 +56,7 @@ namespace KomariAR.Settings
         [SerializeField] float m_OpenHeightOffset = -0.08f;
 
         [Header("仮の開くボタン")]
-        [Tooltip("視界の左下に仮の『設定』ボタンを出す（手首ジェスチャー導入後に false にする）")]
+        [Tooltip("視界の右下に仮の『設定』ボタンを出す（手首ジェスチャー導入後に false にする）")]
         [SerializeField] bool m_ShowTemporaryButton = true;
         [SerializeField] GameObject m_TemporaryButtonRoot = null;
 
@@ -96,7 +111,11 @@ namespace KomariAR.Settings
                 m_CloseButton.onClick.RemoveListener(Close);
 
             if (IsOpen && m_SelectedIndex >= 0 && m_SelectedIndex < m_Tabs.Count)
-                SafeOnHidden(m_Tabs[m_SelectedIndex].Page);
+            {
+                var current = m_Tabs[m_SelectedIndex];
+                if (!current.BuildFailed)
+                    SafeOnHidden(current.Page);
+            }
         }
 
         /// <summary>設定画面を頭の正面に開く。すでに開いている場合は何もしない。</summary>
@@ -113,6 +132,7 @@ namespace KomariAR.Settings
                 m_PanelRoot.SetActive(true);
 
             IsOpen = true;
+            ApplyTemporaryButtonVisibility();
 
             if (m_Tabs.Count > 0)
                 SelectTab(0);
@@ -129,7 +149,8 @@ namespace KomariAR.Settings
             if (m_SelectedIndex >= 0 && m_SelectedIndex < m_Tabs.Count)
             {
                 var current = m_Tabs[m_SelectedIndex];
-                SafeOnHidden(current.Page);
+                if (!current.BuildFailed)
+                    SafeOnHidden(current.Page);
                 if (current.PageRoot != null)
                     current.PageRoot.gameObject.SetActive(false);
             }
@@ -140,6 +161,7 @@ namespace KomariAR.Settings
                 m_PanelRoot.SetActive(false);
 
             IsOpen = false;
+            ApplyTemporaryButtonVisibility();
             OpenChanged?.Invoke(false);
         }
 
@@ -156,7 +178,6 @@ namespace KomariAR.Settings
         {
             if (m_PagesDiscovered)
                 return;
-            m_PagesDiscovered = true;
 
             if (m_TabListContent == null || m_PageContainer == null)
             {
@@ -168,14 +189,25 @@ namespace KomariAR.Settings
             var font = SettingsUiFactory.ResolveFont(m_Font);
 
             for (var i = 0; i < pages.Count; i++)
-                m_Tabs.Add(CreateTabEntry(pages[i], i, font));
+            {
+                try
+                {
+                    var tabIndex = m_Tabs.Count;
+                    m_Tabs.Add(CreateTabEntry(pages[i], tabIndex, font));
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogException(ex);
+                }
+            }
 
+            m_PagesDiscovered = true;
             LayoutRebuilder.ForceRebuildLayoutImmediate(m_TabListContent);
         }
 
-        TabEntry CreateTabEntry(ISettingsPage page, int tabIndex, TMP_FontAsset font)
+        TabEntry CreateTabEntry(DiscoveredPage discovered, int tabIndex, TMP_FontAsset font)
         {
-            var title = string.IsNullOrWhiteSpace(page.Title) ? $"タブ {tabIndex + 1}" : page.Title;
+            var title = string.IsNullOrWhiteSpace(discovered.Title) ? $"タブ {tabIndex + 1}" : discovered.Title;
 
             var (button, label) = SettingsUiFactory.CreateButton(
                 $"Tab_{tabIndex}_{title}",
@@ -219,24 +251,37 @@ namespace KomariAR.Settings
 
             return new TabEntry
             {
-                Page = page,
+                Page = discovered.Page,
                 TabButton = button,
                 ActiveIndicator = indicator.gameObject,
                 PageRoot = pageRoot,
                 Built = false,
+                BuildFailed = false,
             };
         }
 
-        List<ISettingsPage> CollectScenePages()
+        List<DiscoveredPage> CollectScenePages()
         {
-            var found = new List<ISettingsPage>();
+            var found = new List<DiscoveredPage>();
             var seen = new HashSet<ISettingsPage>();
             var behaviours = FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None);
 
             for (var i = 0; i < behaviours.Length; i++)
             {
-                if (behaviours[i] is ISettingsPage page && seen.Add(page))
-                    found.Add(page);
+                if (!(behaviours[i] is ISettingsPage page) || !seen.Add(page))
+                    continue;
+
+                // 外部タブの Order / Title 取得が例外を出しても、ほかのタブの収集を止めない。
+                try
+                {
+                    var order = page.Order;
+                    var title = page.Title;
+                    found.Add(new DiscoveredPage(page, order, title));
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogException(ex);
+                }
             }
 
             found.Sort((a, b) =>
@@ -260,7 +305,8 @@ namespace KomariAR.Settings
             if (m_SelectedIndex >= 0 && m_SelectedIndex < m_Tabs.Count)
             {
                 var previous = m_Tabs[m_SelectedIndex];
-                SafeOnHidden(previous.Page);
+                if (!previous.BuildFailed)
+                    SafeOnHidden(previous.Page);
                 if (previous.PageRoot != null)
                     previous.PageRoot.gameObject.SetActive(false);
             }
@@ -274,10 +320,14 @@ namespace KomariAR.Settings
             if (!next.Built)
             {
                 next.Built = true;
-                SafeBuild(next.Page, next.PageRoot);
+                next.BuildFailed = !SafeBuild(next.Page, next.PageRoot);
+                if (next.BuildFailed)
+                    ShowBuildErrorFallback(next.PageRoot);
             }
 
-            SafeOnShown(next.Page);
+            if (!next.BuildFailed)
+                SafeOnShown(next.Page);
+
             RefreshTabHighlights();
         }
 
@@ -319,8 +369,9 @@ namespace KomariAR.Settings
 
         void ApplyTemporaryButtonVisibility()
         {
+            // 設定パネルが開いている間は、タブとの重なりを防ぐため仮のボタンを隠す。
             if (m_TemporaryButtonRoot != null)
-                m_TemporaryButtonRoot.SetActive(m_ShowTemporaryButton);
+                m_TemporaryButtonRoot.SetActive(m_ShowTemporaryButton && !IsOpen);
         }
 
         void EnsureCanvasCamera()
@@ -340,16 +391,51 @@ namespace KomariAR.Settings
             return m_Head;
         }
 
-        static void SafeBuild(ISettingsPage page, RectTransform parent)
+        static bool SafeBuild(ISettingsPage page, RectTransform parent)
         {
             try
             {
                 page.Build(parent);
+                return true;
             }
             catch (Exception ex)
             {
                 Debug.LogException(ex);
+                return false;
             }
+        }
+
+        void ShowBuildErrorFallback(RectTransform parent)
+        {
+            if (parent == null)
+                return;
+
+            for (var i = parent.childCount - 1; i >= 0; i--)
+            {
+                var child = parent.GetChild(i).gameObject;
+                child.SetActive(false);
+                Destroy(child);
+            }
+
+            var card = SettingsUiFactory.CreateImage(
+                "ErrorCard",
+                parent,
+                m_RoundedSprite,
+                SettingsUiFactory.CardBackground,
+                raycastTarget: false,
+                pixelsPerUnitMultiplier: 1.4f);
+            SettingsUiFactory.Stretch(card.rectTransform, 4f, 4f, 4f, 4f);
+
+            var label = SettingsUiFactory.CreateText(
+                "Message",
+                card.rectTransform,
+                "このタブは読み込めませんでした。",
+                26f,
+                TextAlignmentOptions.Center,
+                SettingsUiFactory.ResolveFont(m_Font),
+                SettingsUiFactory.TextSecondary,
+                FontStyles.Bold);
+            SettingsUiFactory.Stretch(label.rectTransform, 24f, 24f, 24f, 24f);
         }
 
         static void SafeOnShown(ISettingsPage page)

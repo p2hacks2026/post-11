@@ -30,6 +30,7 @@ namespace KomariAR.Settings
         readonly List<SpaceButtonItem> m_SpaceButtons = new List<SpaceButtonItem>();
         Button m_MrButton;
         Button m_VrButton;
+        TMP_Text m_VrUnavailableNotice;
         RectTransform m_ContentRect;
         ScrollRect m_ScrollRect;
         int m_SelectedSpaceIndex = -1;
@@ -128,6 +129,16 @@ namespace KomariAR.Settings
                 accent: false);
             vrButton.onClick.AddListener(SelectVrMode);
             m_VrButton = vrButton;
+
+            m_VrUnavailableNotice = SettingsUiFactory.CreateText(
+                "VrUnavailableNotice",
+                card,
+                "VR 用の空間素材が無いため、現在は MR のみ利用できます。",
+                20f,
+                TextAlignmentOptions.MidlineLeft,
+                font,
+                SettingsUiFactory.TextMuted);
+            m_VrUnavailableNotice.gameObject.SetActive(false);
         }
 
         void BuildSpaceSection(RectTransform content, TMP_FontAsset font)
@@ -156,7 +167,47 @@ namespace KomariAR.Settings
 
             m_SpaceButtons.Clear();
             var entries = m_Catalog != null ? m_Catalog.Entries : null;
-            if (entries == null || entries.Count == 0)
+            if (entries != null)
+            {
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i];
+                    if (entry.skyboxMaterial == null)
+                        continue;
+
+                    var spaceIndex = m_SpaceButtons.Count;
+                    var displayName = string.IsNullOrWhiteSpace(entry.displayName)
+                        ? $"空間 {spaceIndex + 1}"
+                        : entry.displayName;
+
+                    var (button, label) = SettingsUiFactory.CreateButton(
+                        $"SpaceButton_{spaceIndex}",
+                        card,
+                        m_RoundedSprite,
+                        displayName,
+                        26f,
+                        font,
+                        accent: false,
+                        labelAlignment: TextAlignmentOptions.MidlineLeft);
+
+                    SettingsUiFactory.Stretch(label.rectTransform, 26f, 20f, 6f, 6f);
+
+                    var buttonElement = button.gameObject.AddComponent<LayoutElement>();
+                    buttonElement.minHeight = 92f;
+                    buttonElement.preferredHeight = 92f;
+
+                    button.onClick.AddListener(() => SelectSpace(spaceIndex));
+
+                    m_SpaceButtons.Add(new SpaceButtonItem
+                    {
+                        Index = spaceIndex,
+                        SkyboxMaterial = entry.skyboxMaterial,
+                        Button = button,
+                    });
+                }
+            }
+
+            if (m_SpaceButtons.Count == 0)
             {
                 SettingsUiFactory.CreateText(
                     "EmptyNotice",
@@ -166,41 +217,6 @@ namespace KomariAR.Settings
                     TextAlignmentOptions.MidlineLeft,
                     font,
                     SettingsUiFactory.TextMuted);
-                return;
-            }
-
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var entry = entries[i];
-                var spaceIndex = i;
-                var displayName = string.IsNullOrWhiteSpace(entry.displayName)
-                    ? $"空間 {i + 1}"
-                    : entry.displayName;
-
-                var (button, label) = SettingsUiFactory.CreateButton(
-                    $"SpaceButton_{i}",
-                    card,
-                    m_RoundedSprite,
-                    displayName,
-                    26f,
-                    font,
-                    accent: false,
-                    labelAlignment: TextAlignmentOptions.MidlineLeft);
-
-                SettingsUiFactory.Stretch(label.rectTransform, 26f, 20f, 6f, 6f);
-
-                var buttonElement = button.gameObject.AddComponent<LayoutElement>();
-                buttonElement.minHeight = 92f;
-                buttonElement.preferredHeight = 92f;
-
-                button.onClick.AddListener(() => SelectSpace(spaceIndex));
-
-                m_SpaceButtons.Add(new SpaceButtonItem
-                {
-                    Index = i,
-                    SkyboxMaterial = entry.skyboxMaterial,
-                    Button = button,
-                });
             }
         }
 
@@ -215,6 +231,11 @@ namespace KomariAR.Settings
         void SelectVrMode()
         {
             EnsureSkyboxAssigned();
+            if (RenderSettings.skybox == null)
+            {
+                RefreshVisuals();
+                return;
+            }
 
             var passthrough = ResolvePassthrough();
             if (passthrough != null)
@@ -229,13 +250,16 @@ namespace KomariAR.Settings
             if (index < 0 || index >= m_SpaceButtons.Count)
                 return;
 
-            m_SelectedSpaceIndex = index;
             var material = m_SpaceButtons[index].SkyboxMaterial;
-            if (material != null)
+            if (material == null)
             {
-                RenderSettings.skybox = material;
-                DynamicGI.UpdateEnvironment();
+                RefreshVisuals();
+                return;
             }
+
+            m_SelectedSpaceIndex = index;
+            RenderSettings.skybox = material;
+            DynamicGI.UpdateEnvironment();
 
             var passthrough = ResolvePassthrough();
             if (passthrough != null)
@@ -289,15 +313,43 @@ namespace KomariAR.Settings
         {
             var passthrough = ResolvePassthrough();
             var isMr = passthrough == null || passthrough.isPassthroughEnabled;
+            var canUseVr = HasAvailableSkybox();
 
             SettingsUiFactory.ApplyButtonStyle(m_MrButton, isMr);
-            SettingsUiFactory.ApplyButtonStyle(m_VrButton, !isMr);
+            SettingsUiFactory.ApplyButtonStyle(m_VrButton, !isMr && canUseVr);
+
+            if (m_VrButton != null)
+                m_VrButton.interactable = canUseVr;
+            if (m_VrUnavailableNotice != null)
+            {
+                var shouldShowNotice = !canUseVr;
+                if (m_VrUnavailableNotice.gameObject.activeSelf != shouldShowNotice)
+                {
+                    m_VrUnavailableNotice.gameObject.SetActive(shouldShowNotice);
+                    if (m_ContentRect != null)
+                        LayoutRebuilder.ForceRebuildLayoutImmediate(m_ContentRect);
+                }
+            }
 
             for (var i = 0; i < m_SpaceButtons.Count; i++)
             {
                 var item = m_SpaceButtons[i];
                 SettingsUiFactory.ApplyButtonStyle(item.Button, IsSpaceSelected(item, isMr));
             }
+        }
+
+        bool HasAvailableSkybox()
+        {
+            if (RenderSettings.skybox != null)
+                return true;
+
+            for (var i = 0; i < m_SpaceButtons.Count; i++)
+            {
+                if (m_SpaceButtons[i].SkyboxMaterial != null)
+                    return true;
+            }
+
+            return false;
         }
 
         bool IsSpaceSelected(SpaceButtonItem item, bool isMr)
