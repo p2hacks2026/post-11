@@ -3,6 +3,7 @@
     "rootNamespace": "KomariAR",
     "references": [
         "Unity.XR.Interaction.Toolkit",
+        "Unity.XR.Hands",
         "Unity.XR.CoreUtils",
         "Unity.InputSystem",
         "Unity.TextMeshPro",
