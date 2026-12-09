@@ -87,8 +87,8 @@
     const clock = new Date(turn.time).toLocaleTimeString('ja-JP');
     append(card, 'h3', `${clock}　相談 ${turn.session_id.slice(0, 8)}　ターン ${turn.turn_id}`);
     if (turn.transcript) {
-      const {text, intent} = turn.transcript;
-      section(card, `認識 · ${intent}`, text);
+      const {text, intent, intent_source} = turn.transcript;
+      section(card, `認識 · ${intent} · ${intent_source}`, text);
     }
     const generation = turn.generation;
     if (generation) {
@@ -109,6 +109,7 @@
     }
     const timings = append(card, 'div', undefined, 'timings');
     append(timings, 'span', `認識 ${time(turn.transcript?.asr_ms)}`);
+    append(timings, 'span', `終了判定 ${time(turn.transcript?.intent_ms)}`);
     append(timings, 'span', `生成 ${time(generation?.llm_ms)}`);
     append(timings, 'span', `合計 ${time(turn.total_ms)}`);
     if (generation?.prompt_ms != null) append(timings, 'span', `プロンプト ${time(generation.prompt_ms)}`);

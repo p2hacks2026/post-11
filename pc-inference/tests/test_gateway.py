@@ -13,6 +13,7 @@ from starlette.websockets import WebSocketDisconnect
 from inspire_gateway.app import create_app
 from inspire_gateway.debug import DebugTurns, MAX_DEBUG_TURNS
 from inspire_gateway.language import FALLBACK, FIXED_MESSAGE_COUNT
+from inspire_gateway import models
 from inspire_gateway.models import Completion, Inference, Segment, VadFrame
 from test_protocol import CONTEXT, HELLO, JOB
 
@@ -43,6 +44,10 @@ class StubLlm:
         self.primed = Event()
         self.block = False
         self.completion = None
+        self.transcript = "本文を保存しないでください。"
+        self.intent = None
+        self.intent_inputs = []
+        self.block_intent = False
 
     async def __call__(self, _prompt):
         self.started.set()
@@ -58,6 +63,14 @@ class StubLlm:
     async def prime(self):
         self.primed.set()
 
+    async def classify_intent(self, previous_reply, utterance):
+        self.intent_inputs.append((previous_reply, utterance))
+        if self.block_intent:
+            await asyncio.Future()
+        if self.intent is None:
+            raise RuntimeError("private upstream content")
+        return self.intent
+
 
 @pytest.fixture
 def gateway(tmp_path, request):
@@ -67,7 +80,7 @@ def gateway(tmp_path, request):
 
     def decode(_samples):
         asr_started.set()
-        return "本文を保存しないでください。"
+        return llm.transcript
 
     inference = Inference(StubVad, decode, llm)
     app = create_app(inference, tmp_path, debug=debug_enabled, port=18765)
@@ -202,8 +215,47 @@ def test_displayed_logs_metadata_only_once(gateway):
     assert turn["transcript"] == {
         "job_id": "asr", "text": transcript["text"], "intent": transcript["intent"],
         "asr_ms": transcript["timings"]["asr_end"] - transcript["timings"]["asr_start"],
+        "intent_source": "fallback", "intent_ms": turn["transcript"]["intent_ms"],
     }
+    assert turn["transcript"]["intent_ms"] >= 0
     assert "private upstream content" not in json.dumps(turn)
+
+
+@pytest.mark.parametrize(("text", "answer", "block", "expected"), [
+    ("候補はこれです", "continue", False, "continue"),
+    ("以上です", "end", False, "end"),
+    ("大丈夫です", "continue", False, "continue"),
+    ("終了", None, False, "end"),
+    ("終了", None, True, "end"),
+    ("……", "end", False, "empty"),
+])
+def test_transcript_intent_and_previous_reply(gateway, monkeypatch, text, answer, block, expected):
+    client, llm, _, _, _ = gateway
+    llm.completion = Completion("これは別の案です。", "stop")
+    llm.transcript = text
+    llm.intent = answer
+    llm.block_intent = block
+    monkeypatch.setattr(models, "INTENT_TIMEOUT_SECS", 0.05)
+    with client.websocket_connect(URL) as socket:
+        hello(socket)
+        generate(socket)
+        reply = socket.receive_json()
+        assert reply["text"] == llm.completion.text
+        socket.send_bytes(bytes(50 * 1024))
+        assert socket.receive_json()["type"] == "speech_start"
+        final = socket.receive_json()
+        assert final["type"] == "utterance_final"
+        socket.send_json({
+            "type": "transcribe", "job_id": "asr", "turn_id": 2,
+            "utterance_ids": [final["utterance_id"]],
+        })
+        transcript = socket.receive_json()
+        assert set(transcript) == {"type", "job_id", "turn_id", "text", "intent", "timings"}
+        assert transcript["intent"] == expected
+        if text == "……":
+            assert llm.intent_inputs == []
+        else:
+            assert llm.intent_inputs == [(reply["text"], text)]
 
 
 @pytest.mark.parametrize(("gateway", "opt_in"), [(False, True), (True, False), (True, True)], indirect=["gateway"])

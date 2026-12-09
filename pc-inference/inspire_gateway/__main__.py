@@ -21,8 +21,8 @@ def llama_args(port: int) -> list[str]:
     return [
         str(assets / "bin/llama/llama-server.exe"),
         "-m", str(assets / "models/LFM2.5-1.2B-JP-202606-Q4_K_M.gguf"),
-        "--host", "127.0.0.1", "--port", str(port), "-c", "4096", "-t", "4", "-ngl", "0",
-        "--parallel", "1", "--reasoning", "off", "--offline", "--no-webui", "--cache-ram", "0",
+        "--host", "127.0.0.1", "--port", str(port), "-c", "8192", "-t", "4", "-ngl", "0",
+        "--parallel", "2", "--reasoning", "off", "--offline", "--no-webui", "--cache-ram", "0",
         "--checkpoint-min-step", "0",
     ]
 

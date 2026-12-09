@@ -6,7 +6,7 @@ import httpx
 import numpy as np
 import pytest
 
-from inspire_gateway.models import Completion, Inference, Llama
+from inspire_gateway.models import INTENT_PREFIX, Completion, Inference, Llama
 
 
 def sse_lines(*payloads: dict | str) -> bytes:
@@ -78,6 +78,7 @@ def test_llama_stream_assembles_text_finish_reason_and_timings():
             assert seen_body["cache_prompt"] is True
             assert seen_body["temperature"] == 0
             assert seen_body["max_tokens"] == 60
+            assert seen_body["id_slot"] == 0
             assert completion == Completion(
                 text="まずどこで止まってる？",
                 finish_reason="stop",
@@ -117,8 +118,44 @@ def test_prime_renders_fixed_prompt_once_and_reuses_it():
         assert first[1]["messages"][:-1] == second[1]["messages"][:-1]
         assert first[1]["messages"][-1] != second[1]["messages"][-1]
         assert primes == [
-            ("/completion", {"prompt": fixed_prompt, "n_predict": 0, "cache_prompt": True}),
+            ("/completion", {"prompt": fixed_prompt, "n_predict": 0, "cache_prompt": True, "id_slot": 0}),
         ] * 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("output", "expected"), [("end", "end"), ("end or continue", None)])
+def test_llama_intent_uses_separate_slot_and_rejects_invalid_output(output, expected):
+    async def run():
+        requests = []
+
+        def handler(request):
+            assert request.url.path == "/completion"
+            payload = json.loads(request.content)
+            requests.append(payload)
+            assert payload["id_slot"] == 1
+            assert payload["cache_prompt"] is True
+            if payload["n_predict"] == 0:
+                assert payload["prompt"] == INTENT_PREFIX
+                return httpx.Response(200, json={})
+            assert payload["temperature"] == 0
+            assert payload["grammar"] == 'root ::= "end" | "continue"'
+            assert payload["prompt"].startswith(INTENT_PREFIX)
+            dialogue = payload["prompt"][len(INTENT_PREFIX):].split("<|im_end|>", 1)[0]
+            assert json.loads(dialogue) == {
+                "AI": "ほかにありますか？", "user": "大丈夫です",
+            }
+            return httpx.Response(200, json={"content": output, "truncated": False})
+
+        llama = Llama(transport=httpx.MockTransport(handler))
+        inference = Inference(None, None, llama)
+        try:
+            intent = await inference.classify_intent("ほかにありますか？", "大丈夫です", 1)
+            assert intent == expected
+            assert [payload["n_predict"] for payload in requests] == [0, 3]
+        finally:
+            inference.close()
+            await llama.http.aclose()
 
     asyncio.run(run())
 

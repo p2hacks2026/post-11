@@ -199,10 +199,22 @@ def _parse_stream_chunk(
     return content, finish_reason, prompt_ms, cached_tokens, prompt_tokens
 
 
+REPLY_SLOT = 0
+INTENT_SLOT = 1
+INTENT_TIMEOUT_SECS = 1.5
+INTENT_INSTRUCTION = (
+    "相談をここで締める返答だけend。明確な別れ・締めのお礼・終了指示もend。"
+    "質問、相づち、話題への回答、引用、未確定の意向はcontinue。"
+    "例：他に聞きたいことは？／ありません→end。納期に変更は？／ありません→continue。"
+)
+INTENT_PREFIX = f"<|im_start|>system\n{INTENT_INSTRUCTION}<|im_end|>\n<|im_start|>user\n"
+
+
 class Llama:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None, *, base_url: str = LLAMA_URL):
         self.benchmark = is_llm_benchmark()
         self.fixed_prompt: str | None = None
+        self.has_intent_cache = False
         self.http = httpx.AsyncClient(
             base_url=base_url, timeout=15, trust_env=False, transport=transport,
         )
@@ -222,16 +234,45 @@ class Llama:
 
         response = await self.http.post("/completion", json={
             "prompt": self.fixed_prompt, "n_predict": 0, "cache_prompt": True,
+            "id_slot": REPLY_SLOT,
         })
         response.raise_for_status()
 
-    async def __call__(self, messages: list[dict[str, str]]) -> Completion:
+        if self.has_intent_cache:
+            await self._prime_intent()
+
+    async def _prime_intent(self) -> None:
+        response = await self.http.post("/completion", json={
+            "prompt": INTENT_PREFIX, "n_predict": 0, "cache_prompt": True, "id_slot": INTENT_SLOT,
+        })
+        response.raise_for_status()
+        self.has_intent_cache = True
+
+    async def classify_intent(self, previous_reply: str, utterance: str) -> str:
+        if not self.has_intent_cache:
+            await self._prime_intent()
+        dialogue = json.dumps(
+            {"AI": previous_reply, "user": utterance}, ensure_ascii=False,
+        ).replace("<", r"\u003c")
+        response = await self.http.post("/completion", json={
+            "prompt": f"{INTENT_PREFIX}{dialogue}<|im_end|>\n<|im_start|>assistant\n",
+            "n_predict": 3, "temperature": 0, "grammar": 'root ::= "end" | "continue"',
+            "cache_prompt": True, "id_slot": INTENT_SLOT,
+        })
+        response.raise_for_status()
+        payload = response.json()
+        intent = payload["content"]
+        if intent not in ("end", "continue") or payload["truncated"]:
+            raise ValueError("Unexpected llama-server intent.")
+        return intent
+
+    async def __call__(self, messages: list[dict[str, str]], *, on_first_text=None) -> Completion:
         return await self._stream_completion({
             "messages": messages, "temperature": 0, "max_tokens": 60,
-            "cache_prompt": True, "stop": ["\n"],
-        })
+            "cache_prompt": True, "id_slot": REPLY_SLOT, "stop": ["\n"],
+        }, on_first_text=on_first_text)
 
-    async def _stream_completion(self, payload: dict, **request_options) -> Completion:
+    async def _stream_completion(self, payload: dict, *, on_first_text=None, **request_options) -> Completion:
         parts: list[str] = []
         finish_reason: str | None = None
         prompt_ms: float | None = None
@@ -258,6 +299,8 @@ class Llama:
                     _parse_stream_chunk(payload_text)
                 )
                 if content:
+                    if not parts and on_first_text is not None:
+                        on_first_text()
                     parts.append(content)
                 if chunk_reason is not None:
                     finish_reason = chunk_reason
@@ -301,7 +344,7 @@ class Llama:
                     {"role": "system", "content": instruction},
                     {"role": "user", "content": incoming},
                 ],
-                "temperature": 0, "max_tokens": 400, "cache_prompt": True,
+                "temperature": 0, "max_tokens": 400, "cache_prompt": True, "id_slot": REPLY_SLOT,
                 "response_format": {"type": "json_object", "schema": ContextDelta.model_json_schema()},
             },
             timeout=60,
@@ -390,6 +433,21 @@ class Inference:
                 return await self.llm.integrate_context(summary, entries)
             finally:
                 self.prime_after_consultation()
+
+    async def classify_intent(
+        self, previous_reply: str, utterance: str, remaining_secs: float,
+    ) -> str | None:
+        if not self.llm_ready or self._has_pending_prime() or self.llm_slot.locked():
+            return None
+        timeout = min(INTENT_TIMEOUT_SECS, remaining_secs)
+        if timeout <= 0:
+            return None
+        try:
+            async with self.llm_slot, asyncio.timeout(timeout):
+                return await self.llm.classify_intent(previous_reply, utterance)
+        except Exception:
+            # Engine exceptions may contain dialogue.
+            return None
 
     async def generate(self, messages, clock) -> tuple[Completion, float, float]:
         while True:

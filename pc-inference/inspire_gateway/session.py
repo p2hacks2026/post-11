@@ -17,6 +17,7 @@ from .work_context import Statement, WorkContext
 
 LOGGER = logging.getLogger(__name__)
 BENCHMARK_LOGGER = logging.getLogger("uvicorn.error")
+TRANSCRIPT_SEND_MARGIN_SECS = 0.02
 ERROR_MESSAGES = {
     "consent_required": "Both microphone and PC transmission consent are required.",
     "bad_request": "Invalid consultation message.",
@@ -53,6 +54,7 @@ class Consultation:
         self.jobs: dict[str, asyncio.Task] = {}
         self.used_job_ids: set[str] = set()
         self.transcripts: dict[int, dict] = {}
+        self.previous_reply = ""
         self.displayable: dict[str, tuple[dict, dict | None]] = {}
         self.displayed_turns: set[int] = set()
         self.pending_context_replies: dict[str, tuple[int, str]] = {}
@@ -109,6 +111,7 @@ class Consultation:
             await asyncio.gather(*self.jobs.values(), return_exceptions=True)
             self.jobs.clear()
             self.transcripts.clear()
+            self.previous_reply = ""
             self.displayable.clear()
             self.pending_context_replies.clear()
             self.context_transcripts.clear()
@@ -191,42 +194,61 @@ class Consultation:
                 raise TimeoutError
             async with asyncio.timeout(remaining_secs):
                 if isinstance(message, Transcribe):
-                    result = await self._transcribe(message)
+                    result, intent_debug = await self._transcribe(message, expires_at)
                 else:
                     result, generation = await self._generate(message)
+                    intent_debug = None
                 if time.perf_counter() >= expires_at:
                     raise TimeoutError
                 if result is not None:
-                    await self._deliver(result, generation, context_generation)
+                    await self._deliver(result, generation, context_generation, intent_debug)
         except TimeoutError:
             await self.job_error("deadline_exceeded", message.job_id, message.turn_id)
         except Exception:
             # Engine exceptions can include request content.
             await self.job_error("internal", message.job_id, message.turn_id)
 
-    async def _transcribe(self, request: Transcribe):
+    async def _transcribe(self, request: Transcribe, expires_at: float):
         ids = request.utterance_ids
         if len(set(ids)) != len(ids):
             await self.job_error("bad_request", request.job_id, request.turn_id)
-            return None
+            return None, None
         if any(utterance_id not in self.audio.finalized for utterance_id in ids):
             await self.job_error("unknown_utterance", request.job_id, request.turn_id)
-            return None
+            return None, None
         utterances = sorted(
             (self.audio.finalized[utterance_id] for utterance_id in ids),
             key=lambda utterance: (utterance.start_sample, utterance.end_sample),
         )
         self.audio.discard_finalized_before(utterances[0].id)
         text, asr_start_ms, asr_end_ms = await self.audio.transcribe(utterances)
+        intent_started_at = time.perf_counter()
+        intent = classify(text)
+        intent_source = "rule"
+        if intent != "empty":
+            remaining_secs = expires_at - intent_started_at - TRANSCRIPT_SEND_MARGIN_SECS
+            llm_intent = await self.inference.classify_intent(
+                self.previous_reply, text, remaining_secs,
+            )
+            if llm_intent is None:
+                intent_source = "fallback"
+            else:
+                intent, intent_source = llm_intent, "llm"
+        intent_debug = None
+        if self.debug_turns is not None:
+            intent_debug = {
+                "intent_source": intent_source,
+                "intent_ms": (time.perf_counter() - intent_started_at) * 1000,
+            }
         last = utterances[-1]
         return {
             "type": "transcript", "job_id": request.job_id, "turn_id": request.turn_id,
-            "text": text, "intent": classify(text),
+            "text": text, "intent": intent,
             "timings": {
                 "speech_end": last.speech_end_received_ms, "vad_end": last.vad_end_ms,
                 "final": last.final_ms, "asr_start": asr_start_ms, "asr_end": asr_end_ms,
             },
-        }
+        }, intent_debug
 
     async def _generate(self, request: Generate):
         work_summary = ""
@@ -255,6 +277,7 @@ class Consultation:
             text, reason = FALLBACK, "error"
             finish_reason = "error"
         self._benchmark_generation(request.job_id, finish_reason, end_ms - start_ms, completion)
+        self.previous_reply = text
         debug_frame = None
         if self.debug_turns is not None:
             llm_ms = end_ms - (debug_start_ms if reason == "error" else start_ms)
@@ -287,7 +310,7 @@ class Consultation:
                 completion.cached_tokens if completion and completion.cached_tokens is not None else "-",
             )
 
-    async def _deliver(self, result: dict, generation, context_generation: int):
+    async def _deliver(self, result: dict, generation, context_generation: int, intent_debug):
         result["timings"]["sent"] = self.clock()
         turn_id = result["turn_id"]
         job_id = result["job_id"]
@@ -328,6 +351,7 @@ class Consultation:
             self.debug_turns.update(self.session_id, turn_id, job_id=job_id, transcript={
                 "job_id": job_id, "text": result["text"], "intent": result["intent"],
                 "asr_ms": timings["asr_end"] - timings["asr_start"],
+                **intent_debug,
             })
         elif generation is not None:
             frame, prompt_ms = generation
