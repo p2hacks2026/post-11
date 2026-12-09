@@ -26,7 +26,7 @@ namespace KomariAR.EditorTools
     /// 手作業の Inspector 設定を無くし、誰の環境でも同じものを作り直せるようにするためのもの。
     /// メニュー: KomariAR > Setup > 2. Build Window Prefab And Scene
     /// </summary>
-    public static class WindowPrototypeBuilder
+    public static partial class WindowPrototypeBuilder
     {
         // ウィンドウ: 800x600 px のキャンバスを 0.0005 倍 = 幅 0.4m x 高さ 0.3m
         const float k_CanvasWidth = 800f;
@@ -466,7 +466,8 @@ namespace KomariAR.EditorTools
         {
             var rounded = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd");
             var shell = CreateWindowShell("ConsultWindow", ConsultWindowFactory.WindowWidth, ConsultWindowFactory.WindowHeight, rounded);
-            ConsultWindowFactory.BuildAndPlace(shell.root, shell.body, shell.window, rounded, cam, voice);
+            var consultWindow = ConsultWindowFactory.BuildAndPlace(shell.root, shell.body, shell.window, rounded, cam, voice);
+            BuildCheekRest(consultWindow, cam);
         }
 
         /// <summary>手元だけ現実が見える窓をシーンに作る(机の上のキーボードとマウス用)。</summary>
