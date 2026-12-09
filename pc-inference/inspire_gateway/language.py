@@ -27,16 +27,35 @@ MAX_PROMPT_CHARS = 600
 MAX_UTTERANCE_CHARS = 100
 MAX_WORK_CONTEXT_CHARS = 200
 MAX_REPLY_CHARS = 80
-THANKS = r"(?:ありがとうございます|ありがとう)"
 END_PHRASES = {
     "解決した", "解決しました", "もう大丈夫", "もう大丈夫です",
     "一旦自分で考えたい", "自分で考えてみる", "特に困ってない",
     "特に困ってないです", "今は困っていません", "大丈夫です",
-    "もういいよ",
+    "もういいよ", "助かった", "助かりました", "やってみる", "やってみます",
+    "試してみる", "試してみます", "考えてみる", "考えてみます",
+    "そうしてみる", "そうしてみます", "じゃあね", "じゃあな", "またね", "また明日",
+    "また今度", "また後で", "またあとで", "終わり", "おわり",
+    "終わりにする", "終わりにします", "終わります", "もういいや", "もういいです",
+    "もうだいじょうぶ", "もうだいじょうぶです",
+    "お疲れ様", "お疲れ様でした", "おつかれさま", "おつかれさまでした",
 }
-FILLER = r"(?:え[ーえ]+|えっと|う[ーう]*ん|あの[ー]*|その[ー]*)"
+# The prolongation mark is removed before matching these markers.
+FILLER = r"(?:えっと|え+|う+ん|あの|その)"
+CLOSING_CUES = (
+    r"(?:それじゃあ?|じゃあ?|よし|では|オッケ|ok|"
+    r"わかりました|分かりました|わかった|分かった|了解|なるほど|なんとか|何とか)"
+)
+THANKS = (
+    r"(?:どうもありがとうございました|どうもありがとうございます|どうもありがとう|"
+    r"ありがとうございました|ありがとうございます|いつもありがとう|本当にありがとう|"
+    r"ほんとにありがとう|ありがとう|ありがと)"
+)
+END_PREFIX = re.compile(rf"(?:{FILLER}|{CLOSING_CUES}|(?P<thanks>{THANKS}))")
+TRAILING_THANKS = re.compile(rf"{THANKS}$")
+QUESTION_ENDINGS = ("よね", "よな", "かな", "か")
+FINAL_PARTICLES = "よねわ"
+END_IGNORED_MARKS = "〜~ー"
 CONTINUATIONS = ("けど", "が", "で", "て", "から", "し", "とか", "えっと", "あの", "、", ",")
-END_DECORATION = re.compile(rf"^(?:{FILLER}|{THANKS})+|(?:{THANKS})+$")
 SPEAKER_LABELS = {"相手", "あなた", "AI", "アシスタント", "本人", "ユーザー", "相談相手"}
 SENTENCE_END = re.compile(r"[。？！?!]+")
 LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
@@ -52,10 +71,42 @@ def _text_characters(text: str) -> Iterator[str]:
 def classify(transcript: str) -> str:
     if not any(_text_characters(transcript)):
         return "empty"
-    normalized = unicodedata.normalize("NFKC", transcript)
-    compact = re.sub(r"[\s、,。.!！…]+", "", normalized)
-    candidate = END_DECORATION.sub("", compact) or compact
-    return "end" if candidate in END_PHRASES else "continue"
+    normalized = unicodedata.normalize("NFKC", transcript).casefold()
+    if "?" in normalized:
+        return "continue"
+    candidate = "".join(
+        char for char in normalized
+        if not char.isspace() and char not in END_IGNORED_MARKS
+        and unicodedata.category(char)[0] not in "PS"
+    )
+
+    return _classify_end_phrase(candidate)
+
+
+def _classify_end_phrase(candidate: str) -> str:
+    removed_thanks = False
+    candidate = candidate.rstrip("っ")
+    while candidate:
+        if candidate.endswith(QUESTION_ENDINGS):
+            return "continue"
+        # Some phrases contain a closing cue or end in a particle themselves.
+        if candidate in END_PHRASES:
+            return "end"
+        trailing_thanks = TRAILING_THANKS.search(candidate)
+        if trailing_thanks:
+            removed_thanks = True
+            candidate = candidate[:trailing_thanks.start()].rstrip("っ")
+            continue
+        prefix = END_PREFIX.match(candidate)
+        if prefix:
+            removed_thanks = removed_thanks or prefix.group("thanks") is not None
+            candidate = candidate[prefix.end():]
+            continue
+        if candidate[-1] in FINAL_PARTICLES:
+            candidate = candidate[:-1]
+            continue
+        return "continue"
+    return "end" if removed_thanks else "continue"
 
 
 def trails_off(transcript: str) -> bool:
