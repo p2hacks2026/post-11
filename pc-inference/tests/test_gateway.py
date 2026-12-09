@@ -24,6 +24,9 @@ class StubVad:
     def __init__(self):
         self.windows = 0
 
+    def reset(self):
+        self.windows = 0
+
     def accept(self, _samples):
         self.windows += 1
         if self.windows == 1:

@@ -1,7 +1,7 @@
 """In-memory context, consultation priority, and scheduled integration."""
 import asyncio
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import re
 import time
@@ -44,6 +44,15 @@ class WorkSummary(BaseModel):
     @classmethod
     def empty(cls):
         return cls(purpose="", discussion="", current_issue="", ideas=[], open_issues=[])
+
+    def bounded(self):
+        return WorkSummary(
+            purpose=self.purpose.strip()[:MAX_SUMMARY_FIELD_CHARS],
+            discussion=self.discussion.strip()[:MAX_SUMMARY_FIELD_CHARS],
+            current_issue=self.current_issue.strip()[:MAX_SUMMARY_FIELD_CHARS],
+            ideas=bound_editor_items(self.ideas),
+            open_issues=bound_editor_items(self.open_issues),
+        )
 
     def for_consultation(self) -> str:
         fields = []
@@ -99,6 +108,10 @@ def append_discussion(current: str, addition: str) -> str:
     return combined[-MAX_SUMMARY_FIELD_CHARS:].lstrip()
 
 
+def bound_editor_items(items: list[str]) -> list[str]:
+    return [item.strip()[:MAX_SUMMARY_ITEM_CHARS] for item in items if item.strip()][:MAX_SUMMARY_LIST_ITEMS]
+
+
 def merge_items(
     current: list[str], additions: list[str], *, resolved: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
@@ -116,24 +129,30 @@ class Statement:
 class WorkContext:
     def __init__(self):
         self.summary = WorkSummary.empty()
+        self.updated_at = None
+        self.revision = 0
         self.pending: deque[Statement] = deque()
         self.pending_chars = 0
         self.pending_revision = 0
         self.failed_attempt = None
         self.dropped = 0
         self.processed: deque[Statement] = deque(maxlen=MAX_PROCESSED_STATEMENTS)
+        self.last_heard_at = None
         self.last_integration = None
         self.integration_task: asyncio.Task | None = None
         self.consultations = 0
         self.listener = None
         self.audio_queue = deque(maxlen=MAX_QUEUED_UTTERANCES)
         self.audio_ready = asyncio.Event()
+        self.clear_generation = 0
 
     def append(self, source: StatementSource, text: str, *, timestamp=None, replaces=None) -> Statement:
         if replaces in self.pending:
             self.pending.remove(replaces)
             self.pending_chars -= len(replaces.text)
         statement = Statement(timestamp or utc_now(), source, text)
+        if source == "monologue":
+            self.last_heard_at = utc_now()
         self.pending.append(statement)
         self.pending_revision += 1
         if len(self.pending) > 1 and statement.time < self.pending[-2].time:
@@ -157,19 +176,67 @@ class WorkContext:
         if self.consultations == 0:
             self.audio_ready.set()
 
-    def start_integration(self, inference) -> None:
-        if self.consultations or self.integration_task is not None or not self.pending or inference is None:
-            return
+    def _replace_summary(self, summary: WorkSummary):
+        self.summary = summary
+        self.updated_at = utc_now()
+        self.revision += 1
+
+    def save(self, summary: WorkSummary, *, revision: int) -> bool:
+        if revision != self.revision:
+            return False
+        self.cancel_integration()
+        self._replace_summary(summary.bounded())
+        return True
+
+    def clear(self):
+        self.cancel_integration()
+        self._replace_summary(WorkSummary.empty())
+        self.failed_attempt = None
+        self.last_heard_at = None
+        self.last_integration = None
+        self.clear_generation += 1
+        self.pending.clear()
+        self.processed.clear()
+        self.audio_queue.clear()
+        self.pending_chars = self.dropped = 0
+
+    def state(self) -> dict:
+        return {
+            "context": {**self.summary.model_dump(), "updated_at": self.updated_at},
+            "revision": self.revision,
+            "listening": self.listener is not None,
+            "last_heard_at": self.last_heard_at,
+            "last_integration": self.last_integration,
+            "integrating": self.integration_task is not None,
+            "consulting": self.consultations > 0,
+            "pending": [asdict(entry) for entry in self.pending],
+            "processed": [asdict(entry) for entry in reversed(self.processed)],
+            "dropped": self.dropped,
+        }
+
+    def start_integration(self, inference) -> str:
+        if self.consultations:
+            return "consulting"
+        if self.integration_task is not None:
+            return "integrating"
+        if not self.pending:
+            return "empty"
+        if inference is None:
+            return "unavailable"
         if self.failed_attempt is not None:
             failed_revision, retry_at = self.failed_attempt
             if self.pending_revision == failed_revision and time.monotonic() < retry_at:
-                return
+                return "backoff"
         pending_revision = self.pending_revision
+        clear_generation = self.clear_generation
         task = asyncio.create_task(self._integrate(inference, tuple(self.pending)))
         self.integration_task = task
         started_at = time.perf_counter()
 
         def finish(completed):
+            self.integration_task = None
+            if clear_generation != self.clear_generation:
+                return
             status = "cancelled" if completed.cancelled() else completed.result()
             if status == "failed":
                 self.failed_attempt = (pending_revision, time.monotonic() + INTEGRATION_RETRY_SECS)
@@ -179,9 +246,9 @@ class WorkContext:
                 "time": utc_now(), "status": status,
                 "elapsed_ms": round((time.perf_counter() - started_at) * 1000),
             }
-            self.integration_task = None
 
         task.add_done_callback(finish)
+        return "started"
 
     async def _integrate(self, inference, entries):
         try:
@@ -190,7 +257,7 @@ class WorkContext:
                 updated_summary = delta.apply(self.summary)
         except Exception:
             return "failed"
-        self.summary = updated_summary
+        self._replace_summary(updated_summary)
         integrated = set(entries)
         self.pending = deque(entry for entry in self.pending if entry not in integrated)
         self.pending_chars = sum(len(entry.text) for entry in self.pending)

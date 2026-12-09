@@ -8,6 +8,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import httpx
 import numpy as np
 
+from .context_page import add_context_routes
 from .debug import DebugTurns, add_debug_routes, allows_websocket
 from .listen import Listener, recognize_monologues
 from .metrics import append_metric
@@ -25,6 +26,10 @@ def create_app(
     models = dict.fromkeys(("vad", "asr"), inference is not None)
     ready_inference = inference
     work_context = WorkContext()
+    active_consultations: set[Consultation] = set()
+
+    def get_inference():
+        return ready_inference
 
     @asynccontextmanager
     async def inference_lifespan():
@@ -71,7 +76,7 @@ def create_app(
     async def lifespan(_app):
         async with inference_lifespan():
             tasks = [
-                asyncio.create_task(work_context.integrate_periodically(lambda: ready_inference)),
+                asyncio.create_task(work_context.integrate_periodically(get_inference)),
                 asyncio.create_task(recognize_monologues(work_context)),
             ]
             try:
@@ -89,6 +94,17 @@ def create_app(
     if debug_turns is not None:
         add_debug_routes(app, debug_turns, port)
 
+    def clear_work_context():
+        work_context.clear()
+        for consultation in active_consultations:
+            consultation.clear_work_context()
+        if debug_turns is not None:
+            debug_turns.clear()
+        if work_context.listener is not None:
+            work_context.listener.clear_audio()
+
+    add_context_routes(app, work_context, port, get_inference, clear_work_context)
+
     @app.get("/health")
     async def health():
         readiness = {**models, "llm": ready_inference is not None and ready_inference.llm_ready}
@@ -100,12 +116,15 @@ def create_app(
             await websocket.close(code=1008)
             return
         record_metric = partial(append_metric, metrics_dir or local_only() / "metrics")
+        consultation = Consultation(websocket, ready_inference, record_metric, debug_turns, work_context)
+        active_consultations.add(consultation)
         work_context.consultation_opened()
         try:
-            await Consultation(websocket, ready_inference, record_metric, debug_turns, work_context).run()
+            await consultation.run()
         except WebSocketDisconnect:
             pass
         finally:
+            active_consultations.discard(consultation)
             work_context.consultation_closed()
 
     @app.websocket("/v1/listen")

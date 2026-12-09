@@ -57,6 +57,7 @@ class Consultation:
         self.displayable: dict[str, tuple[dict, dict | None]] = {}
         self.displayed_turns: set[int] = set()
         self.pending_context_replies: dict[str, tuple[int, str]] = {}
+        self.context_generation = 0
 
     def clock(self) -> float:
         return (time.perf_counter() - self.ready_at) * 1000
@@ -117,6 +118,12 @@ class Consultation:
             self.displayed_turns.clear()
             self.audio = None
 
+    def clear_work_context(self):
+        self.work_summary = ""
+        self.context_transcripts.clear()
+        self.pending_context_replies.clear()
+        self.context_generation += 1
+
     async def _dispatch_text(self, text: str, received_at: float):
         try:
             message = CLIENT_MESSAGE.validate_json(text)
@@ -175,11 +182,13 @@ class Consultation:
             return
         self.used_job_ids.add(job_id)
         expires_at = received_at + message.deadline_ms / 1000
-        task = asyncio.create_task(self._run_job(message, expires_at))
+        task = asyncio.create_task(self._run_job(message, expires_at, self.context_generation))
         self.jobs[job_id] = task
         task.add_done_callback(lambda _task: self.jobs.pop(job_id, None))
 
-    async def _run_job(self, message: Transcribe | Generate, expires_at: float):
+    async def _run_job(
+        self, message: Transcribe | Generate, expires_at: float, context_generation: int,
+    ):
         try:
             generation = None
             remaining_secs = expires_at - time.perf_counter()
@@ -193,7 +202,7 @@ class Consultation:
                 if time.perf_counter() >= expires_at:
                     raise TimeoutError
                 if result is not None:
-                    await self._deliver(result, generation)
+                    await self._deliver(result, generation, context_generation)
         except TimeoutError:
             await self.job_error("deadline_exceeded", message.job_id, message.turn_id)
         except Exception:
@@ -280,7 +289,7 @@ class Consultation:
                 completion.cached_tokens if completion and completion.cached_tokens is not None else "-",
             )
 
-    async def _deliver(self, result: dict, generation):
+    async def _deliver(self, result: dict, generation, context_generation: int):
         result["timings"]["sent"] = self.clock()
         turn_id = result["turn_id"]
         job_id = result["job_id"]
@@ -296,6 +305,7 @@ class Consultation:
             result["type"] == "reply"
             and not result["fallback"]
             and self.work_context is not None
+            and context_generation == self.context_generation
         ):
             # A display receipt can arrive while the send is suspended.
             self.pending_context_replies[job_id] = (turn_id, result["text"])
@@ -306,13 +316,14 @@ class Consultation:
             raise
         if (
             self.work_context is not None
+            and context_generation == self.context_generation
             and result["type"] == "transcript"
             and result["intent"] == "continue"
         ):
             self.context_transcripts[turn_id] = self.work_context.append(
                 "consult_user", result["text"], replaces=self.context_transcripts.get(turn_id),
             )
-        if self.debug_turns is None:
+        if self.debug_turns is None or context_generation != self.context_generation:
             return
         if result["type"] == "transcript":
             timings = result["timings"]

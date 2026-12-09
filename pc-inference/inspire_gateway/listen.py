@@ -105,10 +105,7 @@ class Listener:
                 await self.websocket.close()
                 return False
             self.ready_at = time.perf_counter()
-            self.audio = Audio(
-                self.inference, vad, self.clock, self.on_audio,
-                eager_recognition=False,
-            )
+            self.start_audio(vad)
             previous = self.state.listener
             if previous is not None:
                 previous.is_replaced = True
@@ -118,6 +115,18 @@ class Listener:
             return True
         await self.websocket.close()
         return False
+
+    def start_audio(self, vad):
+        self.audio = Audio(
+            self.inference, vad, self.clock, self.on_audio, eager_recognition=False,
+        )
+
+    def clear_audio(self):
+        if self.audio is not None:
+            vad = self.audio.vad
+            self.audio.close()
+            vad.reset()
+            self.start_audio(vad)
 
     def drop_queued_audio(self):
         if self.state.listener is self:
@@ -152,11 +161,14 @@ async def recognize_queued_speech(state):
         listener = speech.listener
         if state.listener is not listener:
             continue
+        generation = state.clear_generation
+        def is_current():
+            return state.listener is listener and generation == state.clear_generation
+
         recognition = await listener.inference.transcribe(
-            speech.samples, listener.clock,
-            may_start=lambda: state.listener is listener and not state.consultations,
+            speech.samples, listener.clock, may_start=lambda: is_current() and not state.consultations,
         )
-        if state.listener is not listener:
+        if not is_current():
             continue
         if recognition is None:
             queue = state.audio_queue

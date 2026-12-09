@@ -1,6 +1,7 @@
 import asyncio
 import json
 from threading import Event, current_thread
+import time
 
 from fastapi.testclient import TestClient
 import httpx
@@ -8,16 +9,17 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from inspire_gateway import work_context
-from inspire_gateway import app as gateway_app
-from inspire_gateway.language import FIXED_MESSAGE_COUNT, make_prompt
+from inspire_gateway.app import create_app
+from inspire_gateway.language import FIXED_MESSAGE_COUNT, fixed_messages, make_prompt
 from inspire_gateway.models import Completion, Inference, Llama
 from inspire_gateway.protocol import Context
 from inspire_gateway.work_context import ContextDelta, Statement, WorkSummary
-from test_gateway import DEBUG_BASE as BASE, URL as CONSULT
-from test_gateway import StubLlm, StubVad, generate, hello
+from test_gateway import StubVad, assert_inline_script_hash, generate, hello
 from test_protocol import CONTEXT, HELLO
 
+BASE = "http://127.0.0.1:18765"
 LISTEN = "ws://127.0.0.1:18765/v1/listen"
+CONSULT = "ws://127.0.0.1:18765/v1/consult"
 AUDIO = bytes(32 * 1024)
 SUMMARY = {
     "purpose": "展示を企画する", "discussion": "", "current_issue": "",
@@ -29,11 +31,17 @@ EMPTY_DELTA = {
 }
 
 
-class ContextLlm(StubLlm):
+class ContextLlm:
     def __init__(self):
-        super().__init__()
-        self.completion = Completion("小学生向けなら、恐竜の足あとが面白そう。", "stop")
+        self.started = Event()
+        self.cancelled = Event()
+        self.primed = Event()
+        self.prompts = []
         self.mode = "success"
+
+    async def __call__(self, messages):
+        self.prompts.append(messages)
+        return Completion("小学生向けなら、恐竜の足あとが面白そう。", "stop")
 
     async def integrate_context(self, summary, entries):
         self.started.set()
@@ -49,12 +57,15 @@ class ContextLlm(StubLlm):
             "ideas_add": [f"{index}" + "案" * 60 for index in range(10)],
         })
 
+    async def prime(self):
+        self.primed.set()
+
 
 @pytest.fixture
 def context_gateway(tmp_path, monkeypatch):
     llm = ContextLlm()
     context = work_context.WorkContext()
-    monkeypatch.setattr(gateway_app, "WorkContext", lambda: context)
+    monkeypatch.setattr("inspire_gateway.app.WorkContext", lambda: context)
     asr_calls = []
     asr_called = Event()
     vad_calls = []
@@ -70,10 +81,10 @@ def context_gateway(tmp_path, monkeypatch):
         return "展示の題は恐竜です。" if len(asr_calls) != 2 else "…。"
 
     inference = Inference(new_vad, asr, llm)
-    app = gateway_app.create_app(inference, tmp_path, debug=True, port=18765)
+    app = create_app(inference, tmp_path, debug=True, port=18765)
     try:
         with TestClient(app, base_url=BASE) as client:
-            yield client, llm, context, inference, asr_calls, asr_called, vad_calls
+            yield client, llm, asr_calls, asr_called, vad_calls, context
     finally:
         inference.close()
 
@@ -87,8 +98,31 @@ def acknowledge_display(socket, reply):
     assert socket.receive_json()["type"] == "pong"
 
 
+def state(client):
+    response = client.get("/context/state")
+    assert response.status_code == 200
+    return response.json()
+
+
+def integration_finished(client):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        current = state(client)
+        if not current["integrating"]:
+            return current
+        time.sleep(.01)
+    pytest.fail("Integration is still running")
+
+
+def record_monologue(client):
+    with client.websocket_connect(LISTEN) as listener:
+        hello(listener)
+        listener.send_bytes(AUDIO)
+        assert listener.receive_json() == {"type": "heard", "chars": 10, "pending": 1}
+
+
 def test_listen_consent_and_replacement(context_gateway):
-    client, _, context, _, _, _, vad_calls = context_gateway
+    client, _, _, _, vad_calls, _ = context_gateway
     with client.websocket_connect(LISTEN) as first:
         hello(first)
         with client.websocket_connect(LISTEN) as second:
@@ -96,7 +130,7 @@ def test_listen_consent_and_replacement(context_gateway):
             assert second.receive_json()["code"] == "consent_required"
             with pytest.raises(WebSocketDisconnect):
                 second.receive_json()
-        assert client.portal.call(lambda: context.listener is not None)
+        assert state(client)["listening"]
         for headers in ({"Origin": BASE}, {"Host": "example.test:18765"}):
             with pytest.raises(WebSocketDisconnect) as refused:
                 with client.websocket_connect(LISTEN, headers=headers):
@@ -116,9 +150,10 @@ def test_listen_consent_and_replacement(context_gateway):
 
 
 def test_failed_vad_keeps_previous_listener(context_gateway, monkeypatch):
-    client, _, context, inference, *_ = context_gateway
+    client, _, _, _, _, context = context_gateway
     with client.websocket_connect(LISTEN) as first:
         hello(first)
+        inference = client.portal.call(lambda: context.listener.inference)
         original = client.portal.call(lambda: context.listener)
 
         def unavailable_vad():
@@ -136,7 +171,7 @@ def test_failed_vad_keeps_previous_listener(context_gateway, monkeypatch):
 
 
 def test_listen_defers_transcription_and_discards_empty(context_gateway):
-    client, _, context, _, calls, asr_called, _ = context_gateway
+    client, _, calls, asr_called, *_ = context_gateway
     with client.websocket_connect(LISTEN) as listener:
         hello(listener)
         with client.websocket_connect(CONSULT) as consult:
@@ -144,93 +179,127 @@ def test_listen_defers_transcription_and_discards_empty(context_gateway):
             listener.send_bytes(AUDIO)
             listener.send_json({"type": "ping", "client_ms": 0})
             assert listener.receive_json()["type"] == "pong"
-            assert not client.portal.call(lambda: list(context.pending))
+            assert not state(client)["pending"]
             assert not calls
             consult.send_json({"type": "bye", "reason": "user_closed"})
             with pytest.raises(WebSocketDisconnect):
                 consult.receive_json()
         assert listener.receive_json() == {"type": "heard", "chars": 10, "pending": 1}
-        assert client.portal.call(lambda: context.pending[0].source) == "monologue"
+        assert state(client)["pending"][0]["source"] == "monologue"
+        assert state(client)["last_heard_at"]
     asr_called.clear()
     with client.websocket_connect(LISTEN) as listener:
         hello(listener)
         listener.send_bytes(AUDIO)
         assert asr_called.wait(2)
-    assert len(client.portal.call(lambda: list(context.pending))) == 1
+    assert len(state(client)["pending"]) == 1
 
 
 def test_integration_preserves_pending_on_failure_and_commits_bounded_summary(context_gateway):
-    client, llm, context, inference, *_ = context_gateway
-
-    async def check():
-        original = context.append("consult_user", "展示の題は恐竜です。")
-        llm.mode = "invalid"
-        context.start_integration(inference)
-        await context.integration_task
-        assert context.last_integration["status"] == "failed"
-        assert context.summary == WorkSummary.empty()
-        assert list(context.pending) == [original]
-        llm.mode = "success"
-        context.start_integration(inference)
-        assert context.integration_task is None
-        context.append("consult_user", "新しい発言です。")
-        context.start_integration(inference)
-        await context.integration_task
-        assert context.last_integration["status"] == "success"
-        assert context.summary.purpose == "ア" * 200
-        assert context.summary.ideas == [f"{index}" + "案" * 59 for index in range(2, 10)]
-        assert not context.pending
-        assert [entry.text for entry in context.processed] == [original.text, "新しい発言です。"]
-
-    client.portal.call(check)
+    client, llm, *_ = context_gateway
+    record_monologue(client)
+    original = state(client)
+    llm.mode = "invalid"
+    assert client.post("/context/integrate", json={}).status_code == 202
+    failed = integration_finished(client)
+    assert failed["last_integration"]["status"] == "failed"
+    assert failed["context"] == original["context"]
+    assert failed["pending"] == original["pending"]
+    llm.mode = "success"
+    assert client.post("/context/integrate", json={}).json()["status"] == "backoff"
+    with client.websocket_connect(CONSULT) as consult:
+        hello(consult)
+        generate(consult)
+        reply = consult.receive_json()
+        assert reply["type"] == "reply"
+        acknowledge_display(consult, reply)
+    assert client.post("/context/integrate", json={}).status_code == 202
+    done = integration_finished(client)
+    assert done["last_integration"]["status"] == "success"
+    assert done["context"]["purpose"] == "ア" * 200
+    assert done["context"]["ideas"] == [f"{index}" + "案" * 59 for index in range(2, 10)]
+    assert not done["pending"]
+    assert done["processed"][0]["source"] == "consult_ai"
+    assert done["processed"][1:] == original["pending"]
+    conflict = client.post("/context", json={**SUMMARY, "revision": original["revision"]})
+    assert conflict.status_code == 409
     assert llm.primed.wait(2)
 
 
-def test_consultation_cancels_integration_and_preserves_pending(context_gateway):
-    client, llm, context, inference, *_ = context_gateway
+@pytest.mark.parametrize("interruption", ["consult", "save", "clear"])
+def test_integration_cancellation(context_gateway, interruption):
+    client, llm, *_ = context_gateway
+    record_monologue(client)
     llm.mode = "block"
-    original = client.portal.call(context.append, "consult_user", "展示の題は恐竜です。")
-    client.portal.call(context.start_integration, inference)
+    assert client.post("/context/integrate", json={}).status_code == 202
     assert llm.started.wait(2)
-    with client.websocket_connect(CONSULT) as consult:
-        hello(consult)
-        assert llm.cancelled.wait(2)
-        client.portal.call(context.start_integration, inference)
-        assert client.portal.call(lambda: context.last_integration["status"]) == "cancelled"
-        assert client.portal.call(lambda: list(context.pending)) == [original]
+    if interruption == "consult":
+        with client.websocket_connect(CONSULT) as consult:
+            hello(consult)
+            assert client.post("/context/integrate", json={}).status_code == 409
+            assert llm.cancelled.wait(2)
+    elif interruption == "save":
+        assert client.post("/context", json={**SUMMARY, "revision": state(client)["revision"]}).status_code == 200
+    else:
+        assert client.post("/context/clear", json={}).status_code == 200
+    assert llm.cancelled.wait(2)
+    current = integration_finished(client)
+    if interruption == "clear":
+        assert current["last_integration"] is None
+    else:
+        assert current["last_integration"]["status"] == "cancelled"
+    assert len(current["pending"]) == (0 if interruption == "clear" else 1)
+    assert current["context"]["purpose"] == (SUMMARY["purpose"] if interruption == "save" else "")
 
 
-def test_consultation_uses_hello_snapshot_and_collects_both_speakers(context_gateway):
-    client, _, context, *_ = context_gateway
-    context.summary = WorkSummary.model_validate(SUMMARY)
+def test_context_api_and_consultation_snapshot(context_gateway):
+    client, llm, *_ = context_gateway
+    assert client.get("/context", headers={"Host": "example.com"}).status_code == 404
+    assert client.post("/context", content="{}").status_code == 415
+    assert client.post("/context/clear", json={}, headers={"Origin": "http://example.com"}).status_code == 403
+    assert client.get("/context").headers["cache-control"] == "no-store"
+    assert_inline_script_hash(client.get("/context"))
+    response = client.post("/context", json={**SUMMARY, "revision": state(client)["revision"]})
+    assert response.json()["context"]["updated_at"]
     with client.websocket_connect(CONSULT) as socket:
         hello(socket, debug=True)
         socket.send_bytes(bytes(50 * 1024))
         assert socket.receive_json()["type"] == "speech_start"
         utterance = socket.receive_json()
-        socket.send_json({"type": "transcribe", "job_id": "asr", "turn_id": 1,
-                          "utterance_ids": [utterance["utterance_id"]]})
+        assert utterance["type"] == "utterance_final"
+        socket.send_json({
+            "type": "transcribe", "job_id": "transcribe-first", "turn_id": 1,
+            "utterance_ids": [utterance["utterance_id"]],
+        })
         assert socket.receive_json()["type"] == "transcript"
         generate(socket)
         reply = socket.receive_json()
         assert reply["type"] == "reply"
-        prompt = socket.receive_json()["input"]
-        assert client.portal.call(lambda: [entry.source for entry in context.pending]) == ["consult_user"]
+        initial = socket.receive_json()
+        assert [entry["source"] for entry in state(client)["pending"]] == ["consult_user"]
         acknowledge_display(socket, reply)
-        assert client.portal.call(lambda: [entry.source for entry in context.pending]) == ["consult_user", "consult_ai"]
-        assert SUMMARY["purpose"] in prompt[0]["content"]
-        client.portal.call(setattr, context, "summary", WorkSummary.empty())
-        socket.send_json({"type": "generate", "job_id": "next", "turn_id": 2, "context": CONTEXT})
+        assert [entry["source"] for entry in state(client)["pending"]] == ["consult_user", "consult_ai"]
+        assert "展示を企画する" in initial["input"][0]["content"]
+        assert client.post("/context", json={
+            **SUMMARY, "purpose": "差し替える", "revision": state(client)["revision"],
+        }).status_code == 200
+        socket.send_json({
+            "type": "generate", "job_id": "next", "turn_id": 2, "context": CONTEXT,
+        })
         assert socket.receive_json()["type"] == "reply"
-        assert socket.receive_json()["input"] == prompt
-    assert client.portal.call(lambda: [entry.source for entry in context.pending]) == [
+        assert socket.receive_json()["input"] == initial["input"]
+    assert llm.prompts[0][:FIXED_MESSAGE_COUNT] == fixed_messages()
+    assert [entry["source"] for entry in state(client)["pending"]] == [
         "consult_user", "consult_ai",
     ]
+    cleared = client.post("/context/clear", json={}).json()
+    assert not cleared["pending"] and not cleared["processed"]
+    assert cleared["context"]["purpose"] == ""
     with client.websocket_connect(CONSULT) as socket:
-        hello(socket, debug=True)
+        hello(socket)
         generate(socket)
         assert socket.receive_json()["type"] == "reply"
-        assert socket.receive_json()["input"] == make_prompt(Context.model_validate(CONTEXT))[FIXED_MESSAGE_COUNT:]
+    assert llm.prompts[-1] == make_prompt(Context.model_validate(CONTEXT))
 
 
 @pytest.mark.parametrize("malformed", [True, False])
@@ -272,7 +341,7 @@ def test_llama_context_schema_and_extracts_quoted_ideas(malformed):
     asyncio.run(check())
 
 
-def test_periodic_integration_preserves_caps(monkeypatch):
+def test_periodic_integration_preserves_caps_and_waits_for_consultation(monkeypatch):
     monkeypatch.setattr(work_context, "INTEGRATION_INTERVAL_SECS", .001)
 
     async def check():
@@ -280,8 +349,18 @@ def test_periodic_integration_preserves_caps(monkeypatch):
         context.append("monologue", "あ" * 2000)
         for _ in range(51):
             context.append("monologue", "案")
-        llm = ContextLlm()
-        inference = Inference(StubVad, None, llm)
+        assert context.dropped == 1
+        assert context.pending_chars == 51
+        integrated = asyncio.Event()
+
+        class ScheduledInference:
+            async def integrate_context(self, summary, entries):
+                assert len(entries) == 51
+                integrated.set()
+                return ContextDelta.model_validate(EMPTY_DELTA)
+
+        context.consultation_opened()
+        inference = ScheduledInference()
 
         def get_inference():
             if not seen_error.is_set():
@@ -292,15 +371,15 @@ def test_periodic_integration_preserves_caps(monkeypatch):
         seen_error = asyncio.Event()
         scheduled = asyncio.create_task(context.integrate_periodically(get_inference))
         try:
-            async with asyncio.timeout(1):
-                while context.pending:
-                    await asyncio.sleep(.001)
-            assert (context.dropped, context.pending_chars, len(context.processed)) == (1, 0, 50)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(integrated.wait(), .015)
+            context.consultation_closed()
+            await asyncio.wait_for(integrated.wait(), 1)
+            assert not context.pending
+            assert len(context.processed) == 50
         finally:
             scheduled.cancel()
             await asyncio.gather(scheduled, return_exceptions=True)
-            await inference.wait_for_prime()
-            inference.close()
 
     asyncio.run(check())
 
@@ -335,7 +414,7 @@ def test_work_summary_does_not_shorten_consultation_history():
     assert with_summary[FIXED_MESSAGE_COUNT + 1:] == original[FIXED_MESSAGE_COUNT:]
 
 def test_listener_bye_discards_audio_waiting_for_consultation(context_gateway):
-    client, _, context, *_ = context_gateway
+    client, _, _, _, _, context = context_gateway
     with client.websocket_connect(CONSULT) as consult:
         hello(consult)
         with client.websocket_connect(LISTEN) as listener:
@@ -348,3 +427,69 @@ def test_listener_bye_discards_audio_waiting_for_consultation(context_gateway):
             with pytest.raises(WebSocketDisconnect):
                 listener.receive_json()
         assert client.portal.call(lambda: len(context.audio_queue)) == 0
+
+def test_clear_discards_partial_audio_queue_debug_and_active_consultation_memory(context_gateway):
+    client, _, _, _, _, context = context_gateway
+    assert client.post("/context", json={**SUMMARY, "revision": state(client)["revision"]}).status_code == 200
+    with client.websocket_connect(CONSULT) as consult, client.websocket_connect(LISTEN) as listener:
+        hello(consult, debug=True)
+        hello(listener)
+        listener.send_bytes(AUDIO)
+        listener.send_bytes(b"\x00")
+        listener.send_json({"type": "ping", "client_ms": 0})
+        assert listener.receive_json()["type"] == "pong"
+        old_audio = client.portal.call(lambda: context.listener.audio)
+        assert old_audio.tail and client.portal.call(lambda: len(context.audio_queue)) == 1
+        generate(consult)
+        reply = consult.receive_json()
+        assert reply["type"] == "reply"
+        assert SUMMARY["purpose"] in consult.receive_json()["input"][0]["content"]
+        assert client.get("/debug/turns").json()["turns"]
+        assert client.post("/context/clear", json={}).status_code == 200
+        assert not state(client)["pending"]
+        assert client.get("/debug/turns").json()["turns"] == []
+        acknowledge_display(consult, reply)
+        assert not state(client)["pending"]
+        assert not old_audio.tail
+        assert client.portal.call(lambda: len(context.audio_queue)) == 0
+        assert client.portal.call(lambda: context.listener.audio.vad.windows) == 0
+        consult.send_json({"type": "generate", "job_id": "after-clear", "turn_id": 2, "context": CONTEXT})
+        assert consult.receive_json()["type"] == "reply"
+        assert consult.receive_json()["input"] == make_prompt(Context.model_validate(CONTEXT))[FIXED_MESSAGE_COUNT:]
+
+
+def test_clear_keeps_running_reply_but_discards_it_from_context(context_gateway, monkeypatch):
+    client, llm, *_ = context_gateway
+    started = Event()
+    release = client.portal.call(asyncio.Event)
+    complete = ContextLlm.__call__
+    job = None
+
+    async def blocked_reply(self, messages):
+        nonlocal job
+        job = asyncio.current_task()
+        started.set()
+        await release.wait()
+        return await complete(self, messages)
+
+    async def wait_for_job():
+        done, _ = await asyncio.wait([job], timeout=2)
+        assert job in done and not job.cancelled()
+
+    monkeypatch.setattr(ContextLlm, "__call__", blocked_reply)
+    assert client.post("/context", json={**SUMMARY, "revision": state(client)["revision"]}).status_code == 200
+    with client.websocket_connect(CONSULT) as consult:
+        hello(consult)
+        generate(consult)
+        assert started.wait(2)
+        assert client.post("/context/clear", json={}).status_code == 200
+        client.portal.call(release.set)
+        client.portal.call(wait_for_job)
+        consult.send_json({"type": "ping", "client_ms": 0})
+        reply = consult.receive_json()
+        assert reply["type"] == "reply"
+        assert not reply["fallback"]
+        assert consult.receive_json()["type"] == "pong"
+        acknowledge_display(consult, reply)
+        assert SUMMARY["purpose"] in llm.prompts[0][FIXED_MESSAGE_COUNT]["content"]
+        assert not state(client)["pending"]

@@ -39,6 +39,7 @@ class Segment:
 class Vad(Protocol):
     def accept(self, samples: np.ndarray) -> "VadFrame": ...
     def cut_at(self, end_sample: int) -> Segment | None: ...
+    def reset(self) -> None: ...
 
 
 @dataclass
@@ -69,6 +70,12 @@ class Silero:
         # The detector exposes only confirmed speech. Use the same model and
         # threshold with sub-window durations for a provisional decision.
         self.candidate = sherpa_onnx.VadModel.create(silero_config(model_path, 0.001, 0.001))
+        self.was_speech = False
+        self.first_unemitted_sample = 0
+
+    def reset(self) -> None:
+        self.detector.reset()
+        self.candidate.reset()
         self.was_speech = False
         self.first_unemitted_sample = 0
 
