@@ -482,7 +482,7 @@ namespace KomariAR.EditorTools
 
             var transformer = root.AddComponent<XRGeneralGrabTransformer>();
             transformer.allowOneHandedScaling = false;
-            transformer.allowTwoHandedScaling = true; // 取っ手を両手でつまんで広げると大きくなる
+            transformer.allowTwoHandedScaling = true; // 取っ手を両手でグーでつかんで広げると大きくなる
             transformer.clampScaling = true;
             transformer.minimumScaleRatio = 0.4f;
             transformer.maximumScaleRatio = 2.5f;

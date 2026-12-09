@@ -149,6 +149,57 @@ namespace KomariAR.Tests.Editor
         }
 
         [Test]
+        public void ThrowSolver_FastMoveThenStopFor120MsBeforeRelease_DoesNotLaunch()
+        {
+            var solver = new ThrowSolver();
+            // 1.2 m/s で動かした後、120 ms 静止してから離した場合は投げない。
+            var moveVelocity = new Vector3(0f, 0f, 1.2f);
+            RecordConstantVelocity(solver, new Vector3(0f, 1.2f, 0f), moveVelocity, startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+            var stoppedPos = new Vector3(0f, 1.2f, 0f) + moveVelocity * 0.06f;
+            for (var i = 1; i <= 8; i++)
+                solver.RecordSample(stoppedPos, 0.06f + i * 0.015f); // 0.075 .. 0.180 (120 ms 停止)
+
+            var launched = solver.TryLaunch(0.18f);
+            Assert.That(launched, Is.False);
+            Assert.That(solver.isFlying, Is.False);
+        }
+
+        [Test]
+        public void ThrowSolver_FirstStepAlreadyBelowFloorOrOutsideMaxDistance_SkipsInitialStop()
+        {
+            // 1. 投げた最初のフレームで既に床より下にいるときは、そのフレームの床衝突判定を飛ばす。
+            var belowFloorSolver = new ThrowSolver();
+            var downDir = new Vector3(0f, -Mathf.Sin(45f * Mathf.Deg2Rad), Mathf.Cos(45f * Mathf.Deg2Rad));
+            RecordConstantVelocity(belowFloorSolver, Vector3.zero, downDir * 2.0f, startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+            Assert.That(belowFloorSolver.TryLaunch(0.06f), Is.True);
+
+            var firstBelow = belowFloorSolver.Step(
+                currentPosition: new Vector3(0f, 0.1f, 0f),
+                headPosition: new Vector3(0f, 1.5f, 0f),
+                floorY: 0f,
+                bottomExtent: 0.2f,
+                deltaTime: 0.02f);
+            Assert.That(firstBelow.hitFloor, Is.False);
+            Assert.That(firstBelow.shouldShatter, Is.False);
+            Assert.That(firstBelow.stillFlying, Is.True);
+
+            // 2. 投げた最初のフレームで既に頭から 8 m の外にいるときは、そのフレームの距離制限を飛ばす。
+            var farSolver = new ThrowSolver();
+            RecordConstantVelocity(farSolver, Vector3.zero, new Vector3(0f, 0f, 1.5f), startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+            Assert.That(farSolver.TryLaunch(0.06f), Is.True);
+
+            var firstFar = farSolver.Step(
+                currentPosition: new Vector3(0f, 1.2f, 9.0f),
+                headPosition: new Vector3(0f, 1.2f, 0f),
+                floorY: 0f,
+                bottomExtent: 0.2f,
+                deltaTime: 0.02f);
+            Assert.That(firstFar.stopReason, Is.EqualTo(ThrowStopReason.None));
+            Assert.That(firstFar.stillFlying, Is.True);
+            Assert.That(firstFar.nextPosition.z, Is.GreaterThan(9.0f));
+        }
+
+        [Test]
         public void ThrowSolver_HorizontalThrow_WithDefaultSettings_DoesNotFall()
         {
             var solver = new ThrowSolver();

@@ -9,7 +9,7 @@ namespace KomariAR.FistGrab
 {
     /// <summary>
     /// 窓を掴んで素早く離したときに慣性で飛ばし、空気抵抗と下向き投げ時の重力で減速・静止させるコンポーネント。
-    /// 速度は窓の位置（XRI の smoothPosition で遅れる）ではなく、掴んでいるインタラクターのアタッチ姿勢から求める。
+    /// 速度は遠近にかかわらずインタラクター自身の Transform（手の位置）から求める（光線の先にあるアタッチ姿勢は使わない）。
     /// 回転は付けず kinematic のまま transform.position のみを動かす。
     /// </summary>
     [DisallowMultipleComponent]
@@ -24,13 +24,19 @@ namespace KomariAR.FistGrab
         [SerializeField] Transform m_Head = null;
 
         [Header("投げる・慣性の調整値")]
-        [Tooltip("離す直前の手のアタッチ姿勢履歴を保持する時間幅 [秒]（グー解除直前の減速を避けて最速平均区間を拾うため 0.2 秒）")]
+        [Tooltip("離す直前の手の位置履歴を保持する時間幅 [秒]（グー解除直前の減速を避けて最速平均区間を拾うため 0.2 秒）")]
         [SerializeField, Min(0.05f)] float m_VelocitySampleWindowSeconds = 0.2f;
         [Tooltip("平均速度を求めるときの最小区間長 [秒]（連続 3〜4 サンプル ≒ 約 40 ms で揺れを抑える）")]
         [SerializeField, Min(0.01f)] float m_MinVelocitySegmentSeconds = 0.04f;
         [Tooltip("平均速度を求めるときの最小サンプル数（既定 3 点以上）")]
         [SerializeField, Min(2)] int m_MinAverageSamples = 3;
-        [Tooltip("手のアタッチ姿勢から求めた初速への倍率（窓の平滑化遅れがないため控えめな 1.2 倍）")]
+        [Tooltip("離す直前の終端速度を測る時間幅 [秒]（素早く動かして止めてから離した誤投げを防ぐため約 50 ms）")]
+        [SerializeField, Min(0.01f)] float m_ReleaseTailWindowSeconds = 0.05f;
+        [Tooltip("離す直前の速さが最速区間のこの倍率以上あるときだけ投げる（既定 0.5）")]
+        [SerializeField, Range(0f, 1f)] float m_MinReleaseSpeedRatioOfPeak = 0.5f;
+        [Tooltip("離す直前の速さが最小投げ速さのこの倍率以上あるときだけ投げる（既定 0.6）")]
+        [SerializeField, Range(0f, 1f)] float m_MinReleaseSpeedRatioOfMinThrow = 0.6f;
+        [Tooltip("インタラクター（手）の位置から求めた初速への倍率（窓の平滑化遅れがないため控えめな 1.2 倍）")]
         [SerializeField, Min(0.1f)] float m_ThrowSpeedMultiplier = 1.2f;
         [Tooltip("この生速度 [m/s] 未満なら投げず、その場に止める（普通の移動・配置で飛ばないよう 1.0 m/s）")]
         [SerializeField, Min(0f)] float m_MinThrowSpeed = 1.0f;
@@ -59,12 +65,14 @@ namespace KomariAR.FistGrab
         [Tooltip("Floor モードの床を採用するための「頭から床までの最大高さ」[m]（異常な床基準を避ける）")]
         [SerializeField, Min(1f)] float m_MaxHeadToFloorHeight = 2.5f;
 
+        const float k_XrOriginSearchIntervalSeconds = 1f;
+
         readonly ThrowSolver m_Solver = new ThrowSolver();
         XROrigin m_XrOrigin;
-        bool m_SearchedXrOrigin;
+        float m_NextXrOriginSearchTime = float.NegativeInfinity;
         BoxCollider m_BoxCollider;
         IXRSelectInteractor m_ActiveInteractor;
-        Transform m_TrackedAttachTransform;
+        Transform m_TrackedInteractorTransform;
         FistGrabInput m_ActiveFistInput;
 
         public bool isFlying => m_Solver.isFlying;
@@ -235,31 +243,24 @@ namespace KomariAR.FistGrab
         void BindInteractor(IXRSelectInteractor interactor)
         {
             m_ActiveInteractor = interactor;
-            m_TrackedAttachTransform = ResolveAttachTransform(interactor);
+            // 遠くの窓を光線で掴んだときのアタッチ姿勢は光線の先にあるため、手首の回転で速度が跳ねないよう
+            // 遠近にかかわらずインタラクター自身（手）の Transform を使う。
+            m_TrackedInteractorTransform = interactor?.transform;
             m_ActiveFistInput = interactor is Component component ? component.GetComponent<FistGrabInput>() : null;
         }
 
         void ClearActiveInteractor()
         {
             m_ActiveInteractor = null;
-            m_TrackedAttachTransform = null;
+            m_TrackedInteractorTransform = null;
             m_ActiveFistInput = null;
-        }
-
-        Transform ResolveAttachTransform(IXRSelectInteractor interactor)
-        {
-            if (interactor == null)
-                return null;
-
-            var attach = interactor.GetAttachTransform(m_Grab);
-            return attach != null ? attach : interactor.transform;
         }
 
         Vector3 GetTrackedHandPosition()
         {
-            if (m_TrackedAttachTransform == null && m_ActiveInteractor != null)
-                m_TrackedAttachTransform = ResolveAttachTransform(m_ActiveInteractor);
-            return m_TrackedAttachTransform != null ? m_TrackedAttachTransform.position : transform.position;
+            if (m_TrackedInteractorTransform == null && m_ActiveInteractor != null)
+                m_TrackedInteractorTransform = m_ActiveInteractor.transform;
+            return m_TrackedInteractorTransform != null ? m_TrackedInteractorTransform.position : transform.position;
         }
 
         bool IsTrackingUnstable()
@@ -274,6 +275,9 @@ namespace KomariAR.FistGrab
                 velocitySampleWindowSeconds = m_VelocitySampleWindowSeconds,
                 minVelocitySegmentSeconds = m_MinVelocitySegmentSeconds,
                 minAverageSamples = m_MinAverageSamples,
+                releaseTailWindowSeconds = m_ReleaseTailWindowSeconds,
+                minReleaseSpeedRatioOfPeak = m_MinReleaseSpeedRatioOfPeak,
+                minReleaseSpeedRatioOfMinThrow = m_MinReleaseSpeedRatioOfMinThrow,
                 throwSpeedMultiplier = m_ThrowSpeedMultiplier,
                 minThrowSpeed = m_MinThrowSpeed,
                 maxThrowSpeed = m_MaxThrowSpeed,
@@ -296,10 +300,11 @@ namespace KomariAR.FistGrab
 
         float ResolveFloorY(Vector3 headPosition, out string floorSource)
         {
-            if (!m_SearchedXrOrigin)
+            // XR Origin が未取得なら 1 秒おきに探し直す（後から生成された場合にも対応）。
+            if (m_XrOrigin == null && Time.unscaledTime >= m_NextXrOriginSearchTime)
             {
                 m_XrOrigin = FindFirstObjectByType<XROrigin>();
-                m_SearchedXrOrigin = true;
+                m_NextXrOriginSearchTime = Time.unscaledTime + k_XrOriginSearchIntervalSeconds;
             }
 
             // XR Origin が Floor トラッキングで動いており、かつ頭より 0.5 m 以上下（〜2.5 m 以内）にあるときだけ床 Y を使う。
