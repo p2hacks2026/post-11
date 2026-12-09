@@ -18,6 +18,7 @@ INTEGRATION_TIMEOUT_SECS = 60
 INTEGRATION_RETRY_SECS = 300
 MAX_PENDING_CHARS = 2000
 MAX_PROCESSED_STATEMENTS = 50
+MAX_QUEUED_UTTERANCES = 20
 MAX_CONSULTATION_CONTEXT_CHARS = 300
 MAX_SUMMARY_FIELD_CHARS = 200
 MAX_SUMMARY_LIST_ITEMS = 8
@@ -124,14 +125,19 @@ class WorkContext:
         self.last_integration = None
         self.integration_task: asyncio.Task | None = None
         self.consultations = 0
+        self.listener = None
+        self.audio_queue = deque(maxlen=MAX_QUEUED_UTTERANCES)
+        self.audio_ready = asyncio.Event()
 
-    def append(self, source: StatementSource, text: str, *, replaces=None) -> Statement:
+    def append(self, source: StatementSource, text: str, *, timestamp=None, replaces=None) -> Statement:
         if replaces in self.pending:
             self.pending.remove(replaces)
             self.pending_chars -= len(replaces.text)
-        statement = Statement(utc_now(), source, text)
+        statement = Statement(timestamp or utc_now(), source, text)
         self.pending.append(statement)
         self.pending_revision += 1
+        if len(self.pending) > 1 and statement.time < self.pending[-2].time:
+            self.pending = deque(sorted(self.pending, key=lambda entry: entry.time))
         self.pending_chars += len(text)
         while self.pending_chars > MAX_PENDING_CHARS:
             self.pending_chars -= len(self.pending.popleft().text)
@@ -148,6 +154,8 @@ class WorkContext:
 
     def consultation_closed(self):
         self.consultations -= 1
+        if self.consultations == 0:
+            self.audio_ready.set()
 
     def start_integration(self, inference) -> None:
         if self.consultations or self.integration_task is not None or not self.pending or inference is None:
@@ -186,7 +194,8 @@ class WorkContext:
         integrated = set(entries)
         self.pending = deque(entry for entry in self.pending if entry not in integrated)
         self.pending_chars = sum(len(entry.text) for entry in self.pending)
-        self.processed.extend(entries)
+        chronological = sorted((*self.processed, *entries), key=lambda entry: entry.time)
+        self.processed = deque(chronological[-MAX_PROCESSED_STATEMENTS:], maxlen=MAX_PROCESSED_STATEMENTS)
         return "success"
 
     async def integrate_periodically(self, inference):

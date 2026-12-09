@@ -1,10 +1,11 @@
 import asyncio
 import json
-from threading import Event
+from threading import Event, current_thread
 
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from inspire_gateway import work_context
 from inspire_gateway import app as gateway_app
@@ -14,8 +15,10 @@ from inspire_gateway.protocol import Context
 from inspire_gateway.work_context import ContextDelta, Statement, WorkSummary
 from test_gateway import DEBUG_BASE as BASE, URL as CONSULT
 from test_gateway import StubLlm, StubVad, generate, hello
-from test_protocol import CONTEXT
+from test_protocol import CONTEXT, HELLO
 
+LISTEN = "ws://127.0.0.1:18765/v1/listen"
+AUDIO = bytes(32 * 1024)
 SUMMARY = {
     "purpose": "展示を企画する", "discussion": "", "current_issue": "",
     "ideas": [], "open_issues": [],
@@ -52,11 +55,25 @@ def context_gateway(tmp_path, monkeypatch):
     llm = ContextLlm()
     context = work_context.WorkContext()
     monkeypatch.setattr(gateway_app, "WorkContext", lambda: context)
-    inference = Inference(StubVad, lambda _: "展示の題は恐竜です。", llm)
+    asr_calls = []
+    asr_called = Event()
+    vad_calls = []
+
+    def new_vad():
+        vad = StubVad()
+        vad_calls.append((vad, current_thread().name))
+        return vad
+
+    def asr(_):
+        asr_calls.append(len(asr_calls))
+        asr_called.set()
+        return "展示の題は恐竜です。" if len(asr_calls) != 2 else "…。"
+
+    inference = Inference(new_vad, asr, llm)
     app = gateway_app.create_app(inference, tmp_path, debug=True, port=18765)
     try:
         with TestClient(app, base_url=BASE) as client:
-            yield client, llm, context, inference
+            yield client, llm, context, inference, asr_calls, asr_called, vad_calls
     finally:
         inference.close()
 
@@ -68,6 +85,78 @@ def acknowledge_display(socket, reply):
     })
     socket.send_json({"type": "ping", "client_ms": 0})
     assert socket.receive_json()["type"] == "pong"
+
+
+def test_listen_consent_and_replacement(context_gateway):
+    client, _, context, _, _, _, vad_calls = context_gateway
+    with client.websocket_connect(LISTEN) as first:
+        hello(first)
+        with client.websocket_connect(LISTEN) as second:
+            second.send_json({**HELLO, "consent": {"mic": True}})
+            assert second.receive_json()["code"] == "consent_required"
+            with pytest.raises(WebSocketDisconnect):
+                second.receive_json()
+        assert client.portal.call(lambda: context.listener is not None)
+        for headers in ({"Origin": BASE}, {"Host": "example.test:18765"}):
+            with pytest.raises(WebSocketDisconnect) as refused:
+                with client.websocket_connect(LISTEN, headers=headers):
+                    pytest.fail("WebSocket accepted")
+            assert refused.value.code == 1008
+        with client.websocket_connect(LISTEN) as third:
+            hello(third)
+            with pytest.raises(WebSocketDisconnect):
+                first.receive_json()
+            third.send_json({"type": "ping", "client_ms": 10})
+            assert third.receive_json()["type"] == "pong"
+            third.send_json({"type": "bye", "reason": "user_closed"})
+            with pytest.raises(WebSocketDisconnect):
+                third.receive_json()
+    assert len({id(vad) for vad, _ in vad_calls}) == 2
+    assert all(thread.startswith("asyncio") for _, thread in vad_calls)
+
+
+def test_failed_vad_keeps_previous_listener(context_gateway, monkeypatch):
+    client, _, context, inference, *_ = context_gateway
+    with client.websocket_connect(LISTEN) as first:
+        hello(first)
+        original = client.portal.call(lambda: context.listener)
+
+        def unavailable_vad():
+            raise RuntimeError("VAD unavailable")
+
+        monkeypatch.setattr(inference, "vad_factory", unavailable_vad)
+        with client.websocket_connect(LISTEN) as second:
+            second.send_json(HELLO)
+            assert second.receive_json()["code"] == "model_unavailable"
+            with pytest.raises(WebSocketDisconnect):
+                second.receive_json()
+        assert client.portal.call(lambda: context.listener) is original
+        first.send_json({"type": "ping", "client_ms": 0})
+        assert first.receive_json()["type"] == "pong"
+
+
+def test_listen_defers_transcription_and_discards_empty(context_gateway):
+    client, _, context, _, calls, asr_called, _ = context_gateway
+    with client.websocket_connect(LISTEN) as listener:
+        hello(listener)
+        with client.websocket_connect(CONSULT) as consult:
+            hello(consult)
+            listener.send_bytes(AUDIO)
+            listener.send_json({"type": "ping", "client_ms": 0})
+            assert listener.receive_json()["type"] == "pong"
+            assert not client.portal.call(lambda: list(context.pending))
+            assert not calls
+            consult.send_json({"type": "bye", "reason": "user_closed"})
+            with pytest.raises(WebSocketDisconnect):
+                consult.receive_json()
+        assert listener.receive_json() == {"type": "heard", "chars": 10, "pending": 1}
+        assert client.portal.call(lambda: context.pending[0].source) == "monologue"
+    asr_called.clear()
+    with client.websocket_connect(LISTEN) as listener:
+        hello(listener)
+        listener.send_bytes(AUDIO)
+        assert asr_called.wait(2)
+    assert len(client.portal.call(lambda: list(context.pending))) == 1
 
 
 def test_integration_preserves_pending_on_failure_and_commits_bounded_summary(context_gateway):
@@ -244,3 +333,18 @@ def test_work_summary_does_not_shorten_consultation_history():
     with_summary = make_prompt(context, "メ" * 300)
     assert with_summary[:FIXED_MESSAGE_COUNT] == original[:FIXED_MESSAGE_COUNT]
     assert with_summary[FIXED_MESSAGE_COUNT + 1:] == original[FIXED_MESSAGE_COUNT:]
+
+def test_listener_bye_discards_audio_waiting_for_consultation(context_gateway):
+    client, _, context, *_ = context_gateway
+    with client.websocket_connect(CONSULT) as consult:
+        hello(consult)
+        with client.websocket_connect(LISTEN) as listener:
+            hello(listener)
+            listener.send_bytes(AUDIO)
+            listener.send_json({"type": "ping", "client_ms": 0})
+            assert listener.receive_json()["type"] == "pong"
+            assert client.portal.call(lambda: len(context.audio_queue)) == 1
+            listener.send_json({"type": "bye", "reason": "user_closed"})
+            with pytest.raises(WebSocketDisconnect):
+                listener.receive_json()
+        assert client.portal.call(lambda: len(context.audio_queue)) == 0

@@ -44,12 +44,13 @@ class Utterance:
 class Audio:
     def __init__(
         self, inference: Inference, vad: Vad, clock: Callable[[], float],
-        send: Callable[[dict], Awaitable[None]],
+        send: Callable[[dict], Awaitable[None]], *, eager_recognition: bool = True,
     ):
         self.inference = inference
         self.vad = vad
         self.clock = clock
         self.send = send
+        self.eager_recognition = eager_recognition
         self.tail = b""
         self.received_bytes = 0
         self.frame_receipts: deque[tuple[int, float]] = deque()
@@ -131,12 +132,15 @@ class Audio:
             receipt_ms for frame_end, receipt_ms in self.frame_receipts if frame_end >= end_byte
         )
         utterance.vad_end_ms = self.clock()
-        utterance.recognition = self._start_recognition([utterance])
+        if self.eager_recognition:
+            utterance.recognition = self._start_recognition([utterance])
         if utterance.end_sample - utterance.start_sample >= MAX_UTTERANCE:
             await self._finalize()
 
     def _pause_limit(self, utterance: Utterance) -> int:
         recognition = utterance.recognition
+        if recognition is None:
+            return SHORT_PAUSE
         if not recognition.done():
             return LONG_PAUSE
         if not recognition.cancelled() and recognition.exception() is None:
@@ -181,9 +185,7 @@ class Audio:
                 utterance.recognition_waiters -= 1
 
     def _start_recognition(self, utterances: list[Utterance]) -> asyncio.Task[Recognition]:
-        samples = np.concatenate([
-            segment.samples for utterance in utterances for segment in utterance.segments
-        ])
+        samples = utterance_samples(utterances)
         return asyncio.create_task(self.inference.transcribe(samples, self.clock))
 
     def close(self):
@@ -195,3 +197,9 @@ class Audio:
         self.finalized.clear()
         self.frame_receipts.clear()
         self.tail = b""
+
+
+def utterance_samples(utterances: list[Utterance]) -> np.ndarray:
+    return np.concatenate([
+        segment.samples for utterance in utterances for segment in utterance.segments
+    ])

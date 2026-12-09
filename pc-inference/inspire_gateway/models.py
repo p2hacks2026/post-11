@@ -306,7 +306,7 @@ class Inference:
         self.prime_tasks: set[asyncio.Task] = set()
         self.llm_ready = True
 
-    async def transcribe(self, samples: np.ndarray, clock) -> tuple[str, float, float]:
+    async def transcribe(self, samples: np.ndarray, clock, *, may_start=None) -> tuple[str, float, float] | None:
         def decode():
             start_ms = clock()
             return self.asr(samples), start_ms, clock()
@@ -315,6 +315,9 @@ class Inference:
         # owns the slot until it returns, even if its caller has gone away.
         await self.asr_slot.acquire()
         try:
+            if may_start is not None and not may_start():
+                self.asr_slot.release()
+                return None
             active = asyncio.get_running_loop().run_in_executor(self.asr_worker, decode)
         except BaseException:
             self.asr_slot.release()

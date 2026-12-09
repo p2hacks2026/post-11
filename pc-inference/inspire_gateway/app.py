@@ -9,6 +9,7 @@ import httpx
 import numpy as np
 
 from .debug import DebugTurns, add_debug_routes, allows_websocket
+from .listen import Listener, recognize_monologues
 from .metrics import append_metric
 from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
 from .resources import local_only
@@ -71,6 +72,7 @@ def create_app(
         async with inference_lifespan():
             tasks = [
                 asyncio.create_task(work_context.integrate_periodically(lambda: ready_inference)),
+                asyncio.create_task(recognize_monologues(work_context)),
             ]
             try:
                 yield
@@ -105,6 +107,13 @@ def create_app(
             pass
         finally:
             work_context.consultation_closed()
+
+    @app.websocket("/v1/listen")
+    async def listen(websocket: WebSocket):
+        if not allows_websocket(websocket, port):
+            await websocket.close(code=1008)
+            return
+        await Listener(websocket, ready_inference, work_context).run()
 
     return app
 
