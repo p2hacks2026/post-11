@@ -30,6 +30,7 @@ namespace Inspire.Consult.Core
         public int NoResponseTimeoutMs { get; set; } = DefaultNoResponseTimeoutMs;
         public int PingIntervalMs { get; set; } = DefaultPingIntervalMs;
         public string WorkContext { get; set; } = string.Empty;
+        public bool DebugEnabled { get; set; } = false;
 
         public string GetSanitizedWorkContext()
         {

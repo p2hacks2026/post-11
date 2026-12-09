@@ -26,6 +26,9 @@ namespace Inspire.Consult.Core
         private string _currentTurnUtteranceText;
         private TranscriptTimings _lastTranscriptTimings;
         private double _lastRttMs;
+        private string _lastGenerateJobId = string.Empty;
+        private int _lastGenerateTurnId;
+        private ConsultDebugSnapshot _latestDebugSnapshot = ConsultDebugSnapshot.Empty;
 
         private double? _noResponseDeadlineMs;
         private double? _jobDeadlineMs;
@@ -45,12 +48,14 @@ namespace Inspire.Consult.Core
         public bool HasFullConsent => MicConsent && SendToPcConsent;
         public double LastRttMs => _lastRttMs;
         public IReadOnlyList<ConsultHistoryEntry> History => _history;
+        public ConsultDebugSnapshot LatestDebugSnapshot => _latestDebugSnapshot;
 
         public event Action<ConsultViewModel> OnViewChanged;
         public event Action OnStartAudioCaptureRequested;
         public event Action OnStopAudioCaptureRequested;
         public event Action<ConsultTurnMetrics> OnTurnMetricsRecorded;
         public event Action<int, string> OnTranscriptIntentObserved;
+        public event Action<ConsultDebugSnapshot> OnDebugSnapshotChanged;
 
         public ConsultStateMachine(
             IConsultInference inference,
@@ -245,6 +250,7 @@ namespace Inspire.Consult.Core
             CurrentTurnId = 1;
             _jobSequence = 0;
             _lastRttMs = 0;
+            UpdateDebugSnapshot(ConsultDebugSnapshot.Empty);
 
             State = ConsultState.Greeting;
             _mainText = ConsultTexts.Greeting;
@@ -261,7 +267,8 @@ namespace Inspire.Consult.Core
                     send_to_pc = SendToPcConsent
                 },
                 sample_rate = ConsultConfig.SampleRate,
-                work_context = _config.GetSanitizedWorkContext()
+                work_context = _config.GetSanitizedWorkContext(),
+                debug = _config.DebugEnabled
             };
 
             _inference.Connect(hello);
@@ -367,6 +374,9 @@ namespace Inspire.Consult.Core
             ActiveJobId = string.Empty;
             _jobDeadlineMs = null;
             _lastTranscriptTimings = message.timings;
+            _lastGenerateJobId = string.Empty;
+            _lastGenerateTurnId = 0;
+            UpdateDebugSnapshot(ConsultDebugSnapshot.FromTranscript(message));
             OnTranscriptIntentObserved?.Invoke(message.turn_id, message.intent ?? string.Empty);
 
             switch (message.intent)
@@ -435,6 +445,11 @@ namespace Inspire.Consult.Core
                     replyTimings: null,
                     rttMs: rtt,
                     receivedToDisplayedMs: elapsedMs);
+                if (_latestDebugSnapshot.HasTurn && _latestDebugSnapshot.TurnId == turnId)
+                {
+                    UpdateDebugSnapshot(_latestDebugSnapshot.WithTotalMs(metrics.TotalMs));
+                }
+
                 OnTurnMetricsRecorded?.Invoke(metrics);
 
                 _inference.SendBye(new ByeMessage { reason = ConsultByeReasons.UserEnded });
@@ -449,6 +464,8 @@ namespace Inspire.Consult.Core
         {
             _currentTurnUtteranceText = utteranceText;
             ActiveJobId = AllocateJobId();
+            _lastGenerateJobId = ActiveJobId;
+            _lastGenerateTurnId = CurrentTurnId;
             State = ConsultState.Generating;
             _statusText = ConsultTexts.StatusThinking;
             _jobDeadlineMs = _clock.NowMs + _config.GenerateDeadlineMs + ConsultConfig.ClientDeadlineGraceMs;
@@ -501,6 +518,12 @@ namespace Inspire.Consult.Core
             CurrentTurnId++;
 
             _mainText = replyText;
+            if (replyTimings != null && _latestDebugSnapshot.HasTurn && _latestDebugSnapshot.TurnId == turnId)
+            {
+                var fallbackLlmMs = Math.Max(0.0, replyTimings.llm_end - replyTimings.llm_start);
+                UpdateDebugSnapshot(_latestDebugSnapshot.WithFallbackLlmMs(fallbackLlmMs));
+            }
+
             EnterListening(restartNoResponseTimer: true);
 
             _displayTracker.WaitForDisplayComplete(() =>
@@ -531,8 +554,35 @@ namespace Inspire.Consult.Core
                     replyTimings,
                     latestRttMs,
                     elapsedMs);
+                if (_latestDebugSnapshot.HasTurn && _latestDebugSnapshot.TurnId == turnId)
+                {
+                    UpdateDebugSnapshot(_latestDebugSnapshot.WithTotalMs(metrics.TotalMs));
+                }
+
                 OnTurnMetricsRecorded?.Invoke(metrics);
             });
+        }
+
+        private void HandleDebug(DebugMessage message, double receivedAtMs)
+        {
+            if (message == null || State == ConsultState.Idle)
+            {
+                return;
+            }
+
+            var matchesJob = !string.IsNullOrEmpty(_lastGenerateJobId) &&
+                             !string.IsNullOrEmpty(message.job_id) &&
+                             string.Equals(message.job_id, _lastGenerateJobId, StringComparison.Ordinal);
+            var matchesTurn = string.IsNullOrEmpty(message.job_id) &&
+                              _lastGenerateTurnId > 0 &&
+                              message.turn_id == _lastGenerateTurnId;
+
+            if (!matchesJob && !matchesTurn)
+            {
+                return;
+            }
+
+            UpdateDebugSnapshot(_latestDebugSnapshot.WithDebugMessage(message));
         }
 
         private void HandleError(ErrorMessage message, double receivedAtMs)
@@ -758,6 +808,14 @@ namespace Inspire.Consult.Core
             _noResponseDeadlineMs = null;
             _jobDeadlineMs = null;
             _nextPingAtMs = null;
+            _lastGenerateJobId = string.Empty;
+            _lastGenerateTurnId = 0;
+        }
+
+        private void UpdateDebugSnapshot(ConsultDebugSnapshot snapshot)
+        {
+            _latestDebugSnapshot = snapshot ?? ConsultDebugSnapshot.Empty;
+            OnDebugSnapshotChanged?.Invoke(_latestDebugSnapshot);
         }
 
         private string AllocateJobId()
@@ -790,6 +848,7 @@ namespace Inspire.Consult.Core
             _inference.OnUtteranceFinal += HandleUtteranceFinal;
             _inference.OnTranscript += HandleTranscript;
             _inference.OnReply += HandleReply;
+            _inference.OnDebug += HandleDebug;
             _inference.OnError += HandleError;
             _inference.OnPong += HandlePong;
             _inference.OnConnectionFailed += HandleConnectionFailed;
@@ -803,6 +862,7 @@ namespace Inspire.Consult.Core
             _inference.OnUtteranceFinal -= HandleUtteranceFinal;
             _inference.OnTranscript -= HandleTranscript;
             _inference.OnReply -= HandleReply;
+            _inference.OnDebug -= HandleDebug;
             _inference.OnError -= HandleError;
             _inference.OnPong -= HandlePong;
             _inference.OnConnectionFailed -= HandleConnectionFailed;
