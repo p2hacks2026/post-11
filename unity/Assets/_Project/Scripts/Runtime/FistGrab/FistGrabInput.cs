@@ -28,19 +28,38 @@ namespace KomariAR.FistGrab
         [Tooltip("グーへ入るのに必要な連続フレーム数（1 フレームの一瞬の誤検出を弾くため既定 2）")]
         [SerializeField, Min(1)] int m_EnterConfirmFrames = FistGestureDetector.DefaultEnterConfirmFrames;
 
+        [Header("追跡喪失の猶予")]
+        [Tooltip("掴んでいる間に手の追跡喪失や関節取得失敗が起きても、この秒数までは掴みを維持する（PICO の指遮蔽による一瞬の欠け対策）")]
+        [SerializeField, Min(0f)] float m_TrackingLossGraceSeconds = 0.15f;
+
+        [Tooltip("追跡が復帰した直後に、位置飛びを投げ速度へ混ぜないよう履歴から外すフレーム数")]
+        [SerializeField, Min(0)] int m_TrackingRecoverySkipFrames = 4;
+
         static readonly List<XRHandSubsystem> s_Subsystems = new List<XRHandSubsystem>();
 
         readonly FistGestureDetector m_Detector = new FistGestureDetector();
         XRHandSubsystem m_Subsystem;
+        NearFarInteractor m_NearFarInteractor;
         bool m_IsPerformed;
         bool m_WasPerformedThisFrame;
         bool m_WasCompletedThisFrame;
+        bool m_WasTrackingLost;
+        float m_TrackingLostStartTime;
+        int m_RecoveryFramesRemaining;
+        bool m_WasUiPressDuringFist;
 
         public InteractorHandedness handedness => m_Handedness;
         public float lastMaxNormalizedDistance => m_Detector.lastMaxNormalizedDistance;
 
+        /// <summary>
+        /// 現在追跡が途切れているか、または追跡復帰直後の数フレーム内かどうか。
+        /// WindowThrow が追跡復帰時の位置飛びを投げ速度に使わないために参照する。
+        /// </summary>
+        public bool isTrackingUnstableForThrow => m_WasTrackingLost || m_RecoveryFramesRemaining > 0;
+
         void Awake()
         {
+            m_NearFarInteractor = GetComponent<NearFarInteractor>();
             ApplyDetectorConfig();
         }
 
@@ -57,6 +76,9 @@ namespace KomariAR.FistGrab
             m_IsPerformed = false;
             m_WasPerformedThisFrame = false;
             m_WasCompletedThisFrame = false;
+            m_WasTrackingLost = false;
+            m_RecoveryFramesRemaining = 0;
+            m_WasUiPressDuringFist = false;
             m_Subsystem = null;
         }
 
@@ -68,6 +90,8 @@ namespace KomariAR.FistGrab
             m_IsPerformed = nowPerformed;
             m_WasPerformedThisFrame = !prevPerformed && m_IsPerformed;
             m_WasCompletedThisFrame = prevPerformed && !m_IsPerformed;
+
+            LogUiPressOverlapIfNeeded();
         }
 
         public bool ReadIsPerformed() => m_IsPerformed;
@@ -91,23 +115,61 @@ namespace KomariAR.FistGrab
 
         bool EvaluateCurrentHand()
         {
+            // 机の上の手（マウスを握る手）を除くと、机の奥の縁の取っ手（机の範囲の余白の内側）も
+            // つかめなくなるため、ここでは除かない。
             if (m_Subsystem == null || !m_Subsystem.running)
                 FindRunningSubsystem();
 
-            if (m_Subsystem == null || !m_Subsystem.running)
+            var hasValidSample = false;
+            FistHandSample sample = default;
+            if (m_Subsystem != null && m_Subsystem.running)
             {
+                var hand = m_Handedness == InteractorHandedness.Left ? m_Subsystem.leftHand : m_Subsystem.rightHand;
+                hasValidSample = hand.isTracked && TryBuildSample(hand, out sample);
+            }
+
+            if (!hasValidSample)
+            {
+                if (!m_WasTrackingLost)
+                {
+                    m_WasTrackingLost = true;
+                    m_TrackingLostStartTime = Time.unscaledTime;
+                }
+
+                // 掴んでいる間は一定時間だけ前の判定を保ち、一瞬の指遮蔽で離れないようにする。
+                if (m_IsPerformed && Time.unscaledTime - m_TrackingLostStartTime <= m_TrackingLossGraceSeconds)
+                    return true;
+
                 m_Detector.Reset();
                 return false;
             }
 
-            var hand = m_Handedness == InteractorHandedness.Left ? m_Subsystem.leftHand : m_Subsystem.rightHand;
-            if (!hand.isTracked || !TryBuildSample(hand, out var sample))
+            if (m_WasTrackingLost)
             {
-                m_Detector.Reset();
-                return false;
+                m_WasTrackingLost = false;
+                m_RecoveryFramesRemaining = m_TrackingRecoverySkipFrames;
+            }
+            else if (m_RecoveryFramesRemaining > 0)
+            {
+                m_RecoveryFramesRemaining--;
             }
 
             return m_Detector.Evaluate(in sample);
+        }
+
+        void LogUiPressOverlapIfNeeded()
+        {
+            if (m_IsPerformed && m_NearFarInteractor != null)
+            {
+                var uiPressed = m_NearFarInteractor.uiPressInput.ReadIsPerformed();
+                if (uiPressed && !m_WasUiPressDuringFist)
+                    Debug.Log($"[KomariAR] FistGrab グー中にuiPressInput検出: hand={m_Handedness}");
+                m_WasUiPressDuringFist = uiPressed;
+            }
+            else
+            {
+                m_WasUiPressDuringFist = false;
+            }
         }
 
         void FindRunningSubsystem()
