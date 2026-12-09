@@ -294,7 +294,7 @@ namespace KomariAR
             else if (task.Result != null)
                 text = Clean(task.Result.Result);
 
-            Debug.Log($"[KomariAR] 音声認識: {seconds:F1} 秒の音声を {Time.realtimeSinceStartup - startTime:F1} 秒で認識 →「{text}」");
+            Debug.Log($"[KomariAR] 音声認識: {seconds:F1} 秒の音声を {Time.realtimeSinceStartup - startTime:F1} 秒で認識（{text.Length} 文字）");
 
             SetState(State.Idle);
             if (text.Length > 0)
