@@ -209,6 +209,33 @@ namespace Inspire.Consult.Tests.Editor
             Assert.That(parsed.chars, Is.EqualTo(24));
             Assert.That(parsed.pending, Is.EqualTo(3));
 
+            using (var gatewayClient = new PcGatewayListenClient())
+            {
+                HeardMessage dispatchedHeard = null;
+                double dispatchedAtMs = -1;
+                var errorCount = 0;
+                gatewayClient.OnHeard += (msg, ts) =>
+                {
+                    dispatchedHeard = msg;
+                    dispatchedAtMs = ts;
+                };
+                gatewayClient.OnError += (_, __) => errorCount++;
+
+                var dispatch = typeof(PcGatewayListenClient).GetMethod(
+                    "DispatchDecodedMessage",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.That(dispatch, Is.Not.Null);
+
+                Assert.DoesNotThrow(() => dispatch.Invoke(gatewayClient, new object[] { heardJson, 4567.5 }));
+                Assert.That(dispatchedHeard, Is.Not.Null);
+                Assert.That(dispatchedHeard.chars, Is.EqualTo(24));
+                Assert.That(dispatchedHeard.pending, Is.EqualTo(3));
+                Assert.That(dispatchedAtMs, Is.EqualTo(4567.5));
+
+                Assert.DoesNotThrow(() => dispatch.Invoke(gatewayClient, new object[] { "{\"type\":\"future_msg\"}", 4570.0 }));
+                Assert.That(errorCount, Is.EqualTo(0));
+            }
+
             var clock = new FakeClock(2000);
             var client = new RecordingListenClient();
             using var session = new MonologueListenSession(client, clock, () => "sess-heard");

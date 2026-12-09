@@ -38,11 +38,18 @@ namespace Inspire.Consult.Inference
         private readonly Queue<GatewayOutgoingFrame> _controlQueue = new Queue<GatewayOutgoingFrame>();
         private readonly Queue<GatewayOutgoingFrame> _audioQueue = new Queue<GatewayOutgoingFrame>();
         private readonly SemaphoreSlim _signal = new SemaphoreSlim(0);
+        private readonly int _maxAudioQueueBytes;
 
+        private int _queuedAudioBytes;
         private bool _isClosing;
         private bool _completeWhenDrained;
         private bool _isAborted;
         private bool _disposed;
+
+        public GatewaySendQueue(int maxAudioQueueBytes = 0)
+        {
+            _maxAudioQueueBytes = maxAudioQueueBytes > 0 ? maxAudioQueueBytes : 0;
+        }
 
         public bool IsClosing
         {
@@ -95,6 +102,9 @@ namespace Inspire.Consult.Inference
                     WebSocketMessageType.Binary,
                     GatewayFrameKind.Audio,
                     pcmPayload));
+                _queuedAudioBytes += pcmPayload.Length;
+                TrimAudioQueueToMaxBytesUnsafe();
+
                 ReleaseSignalUnsafe();
                 return true;
             }
@@ -193,6 +203,7 @@ namespace Inspire.Consult.Inference
         {
             _isClosing = true;
             _audioQueue.Clear();
+            _queuedAudioBytes = 0;
 
             if (_controlQueue.Count == 0)
             {
@@ -228,6 +239,7 @@ namespace Inspire.Consult.Inference
                 _isClosing = true;
                 _completeWhenDrained = true;
                 _audioQueue.Clear();
+                _queuedAudioBytes = 0;
                 _controlQueue.Clear();
                 ReleaseSignalUnsafe();
             }
@@ -252,6 +264,7 @@ namespace Inspire.Consult.Inference
                 if (!_isClosing && _audioQueue.Count > 0)
                 {
                     frame = _audioQueue.Dequeue();
+                    _queuedAudioBytes = Math.Max(0, _queuedAudioBytes - frame.Payload.Length);
                     return true;
                 }
 
@@ -291,10 +304,25 @@ namespace Inspire.Consult.Inference
                 _isClosing = true;
                 _completeWhenDrained = true;
                 _audioQueue.Clear();
+                _queuedAudioBytes = 0;
                 _controlQueue.Clear();
             }
 
             _signal.Dispose();
+        }
+
+        private void TrimAudioQueueToMaxBytesUnsafe()
+        {
+            if (_maxAudioQueueBytes <= 0)
+            {
+                return;
+            }
+
+            while (_queuedAudioBytes > _maxAudioQueueBytes && _audioQueue.Count > 1)
+            {
+                var dropped = _audioQueue.Dequeue();
+                _queuedAudioBytes -= dropped.Payload.Length;
+            }
         }
 
         private void ReleaseSignalUnsafe()
