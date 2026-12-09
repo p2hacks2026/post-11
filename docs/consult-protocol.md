@@ -160,3 +160,30 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 - PC 上の `http://127.0.0.1:8765/context` で、メモと発言の確認、メモの編集、今すぐ整理、消去ができる。
 - `GET /context/state` はメモの版番号 `revision` を返す。`POST /context` でメモの5項目を保存するときは、編集対象を読み込んだ時点の `revision` を一緒に送る。メモが整理・編集・消去で更新済みなら HTTP 409 を返す。
 - `POST /context/clear` はメモと発言、聞き取りの途中音声と待機中の音声、デバッグの記録を消去する。処理中の相談ジョブは継続する。消去より前に開始したジョブの文字起こしと返信は、作業コンテキストに記録しない。進行中の生成はすでに参照したメモで返信してよい。消去後のターンはその時点のメモを読み、空ならメモなしで生成する。
+
+## 13. 作業コンテキストの確認と編集（/v1/context）
+
+- PICO は設定画面から `ws://127.0.0.1:8765/v1/context` で作業メモを確認・編集する。接続経路は §2 の USB 転送を使う。PC は §3 と同じ `Host` と `Origin` の条件で受理前に検査し、条件を満たさない要求はクローズコード 1008 を指定して拒否する。複数の PICO や PC ブラウザーで、同じ作業メモを扱える。
+- メッセージは UTF-8 の JSON オブジェクトをテキストで送る。Unity からの各メッセージは 16,384 バイトまで。超過した場合、PC は `{"type":"error","code":"bad_request"}` を返して 1009 で閉じる。
+
+| Unity → PC の `type` | 項目 | PC の応答 |
+|---|---|---|
+| `hello` | `v` は整数の `1` | 接続直後に1回送る。PC は初回の `state` を返す。`v` がないか整数でない場合は `bad_request` を返して接続を維持する。`v` が `1` 以外の整数なら `{"type":"error","code":"unsupported_version"}` を返して 1008 で閉じる。 |
+| `save` | 編集を始めた時点の整数 `revision`、編集後の `context` | 保存できた場合は `{"type":"saved","revision":新しい版番号}`、版が一致しない場合は `{"type":"conflict","revision":現在の版番号}` を返す。どちらも直後にその版の `state` を送る。 |
+| `integrate` | 追加項目なし | PC の「今すぐ整理」と同じ処理を呼び、`{"type":"integration","status":"…"}` を返す。状態は `started` / `empty` / `consulting` / `integrating` / `backoff` / `unavailable`。 |
+| `ping` | 追加項目なし | `{"type":"pong"}` を返す。 |
+
+- `save.context` は文字列の `purpose`、`discussion`、`current_issue` と、文字列配列の `ideas`、`open_issues`。任意の `updated_at` は受け付けて無視する。それ以外の追加項目には `bad_request` を返す。PC ブラウザーと同じ上限で保存する。版が一致しなければメモは更新されない。
+- `hello` 前の他のメッセージ、形式が不正なメッセージ、未知の `type` には `{"type":"error","code":"bad_request"}` を返し、接続は維持する。接続後10秒以内に有効な `hello` が届かなければ、PC は 1008 で閉じる。
+- PC が送る `state` の項目は以下のとおり。初回・保存時の応答に加え、送信済みの状態から項目が変わると、接続中の PICO に最新の `state` を送る。
+
+| 項目 | 型と意味 |
+|---|---|
+| `type` | `"state"` |
+| `revision` | 現在の版番号（整数） |
+| `context` | メモの5項目と `updated_at`（更新日時の文字列、未更新なら `null`） |
+| `integrating`、`consulting`、`listening` | 整理中・相談中・聞き取り接続中かどうか（真偽値） |
+| `pending_count` | 未整理の発言数（整数） |
+| `last_integration` | PC の `/context/state` と同じ `{time, status, elapsed_ms}`、または `null` |
+
+- 未整理・整理済みの発言本文、`last_heard_at`、`dropped` は `state` に含めない。メモの扱いは §2 と §12 に従う。
