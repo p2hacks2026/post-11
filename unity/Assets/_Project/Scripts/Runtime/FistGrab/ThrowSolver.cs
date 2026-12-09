@@ -10,31 +10,39 @@ namespace KomariAR.FistGrab
     {
         public float velocitySampleWindowSeconds;
         public float minVelocitySegmentSeconds;
+        public int minAverageSamples;
         public float throwSpeedMultiplier;
         public float minThrowSpeed;
         public float maxThrowSpeed;
         public float airDragPerSecond;
         public float gravity;
+        public float minDownwardAngleForGravityDegrees;
+        public float minShatterImpactSpeed;
         public float stopSpeed;
         public float maxFlightDuration;
         public float maxDistanceFromHead;
 
         public static ThrowSettings CreateDefault() => new ThrowSettings
         {
-            // グーが開いたと判定されるまでに手が減速するため、直近 0.2 秒の中から最速区間を拾う。
+            // グー解除直前の減速を避けるため、直近 0.2 秒間の履歴から最速の移動平均区間を拾う。
             velocitySampleWindowSeconds = 0.2f,
-            // 1 フレーム分のトラッキング揺れで極端な速度が出ないよう、約 2 フレーム分（0.03 秒）以上の区間で速度を求める。
-            minVelocitySegmentSeconds = 0.03f,
-            // ハンドトラッキングの平滑化とリリース遅延による速度目減りを補う倍率。
-            throwSpeedMultiplier = 1.5f,
-            // 0.5 m/s 未満は「ゆっくり置く」操作とみなしてその場に止め、軽い振りでも投げられるようにする。
-            minThrowSpeed = 0.5f,
+            // 連続 3〜4 サンプル（約 40 ms）で回帰平均を取り、単発フレームのトラッキング揺れによる誤発射を防ぐ。
+            minVelocitySegmentSeconds = 0.04f,
+            minAverageSamples = 3,
+            // 速度は XRI の smoothPosition を通さない手のアタッチ姿勢から直接取るため、補正倍率は控えめな 1.2 倍にする。
+            throwSpeedMultiplier = 1.2f,
+            // 普通の移動・配置（0.3〜0.9 m/s 程度）で飛ばないよう、1.0 m/s 以上だけを投げとみなす。
+            minThrowSpeed = 1.0f,
             // トラッキング飛びによる異常な初速を防ぐ上限。
             maxThrowSpeed = 12f,
-            // 空気抵抗（毎秒 速度 × 0.5 程度の減速）。1.5/s だとすぐ失速するため、自然に飛ぶ 0.5/s に抑える。
+            // 空気抵抗（毎秒 速度 × 0.5 の減速）。水平投げでは重力なしで自然に空中に止まる。
             airDragPerSecond = 0.5f,
-            // 重力（6 m/s²）。2 m/s² だと床へ落ち切る前に止まりやすいため、床に向けて投げたときに確実に届く強さにする。
+            // 下向き投げ時に掛ける重力（6 m/s²）。床へ向けて投げたときに確実に床まで届く強さ。
             gravity = 6f,
+            // 初速が水平より 20° 以上下向きのときだけ重力を掛ける（水平〜緩やかな移動は空中に浮かせて止める）。
+            minDownwardAngleForGravityDegrees = 20f,
+            // 床衝突時の下向き速さが 1.5 m/s 以上なら割る。それ未満の弱い接触は誤破棄を防ぐため床の上で止める。
+            minShatterImpactSpeed = 1.5f,
             // 0.05 m/s 未満になったら静止する。
             stopSpeed = 0.05f,
             // 3 秒経過したら必ず静止する。
@@ -64,6 +72,8 @@ namespace KomariAR.FistGrab
         public readonly Vector3 nextPosition;
         public readonly bool stillFlying;
         public readonly bool hitFloor;
+        public readonly bool shouldShatter;
+        public readonly float impactDownwardSpeed;
         public readonly Vector3 velocityAtStep;
         public readonly ThrowStopReason stopReason;
 
@@ -71,12 +81,16 @@ namespace KomariAR.FistGrab
             Vector3 nextPosition,
             bool stillFlying,
             bool hitFloor,
+            bool shouldShatter,
+            float impactDownwardSpeed,
             Vector3 velocityAtStep,
             ThrowStopReason stopReason)
         {
             this.nextPosition = nextPosition;
             this.stillFlying = stillFlying;
             this.hitFloor = hitFloor;
+            this.shouldShatter = shouldShatter;
+            this.impactDownwardSpeed = impactDownwardSpeed;
             this.velocityAtStep = velocityAtStep;
             this.stopReason = stopReason;
         }
@@ -106,10 +120,12 @@ namespace KomariAR.FistGrab
         ThrowSettings m_Settings;
 
         public bool isFlying { get; private set; }
+        public bool isGravityActive { get; private set; }
         public Vector3 velocity { get; private set; }
         public float flightElapsed { get; private set; }
         public Vector3 lastEstimatedPeakVelocity { get; private set; }
         public Vector3 lastLaunchVelocity { get; private set; }
+        public float lastLaunchDownwardAngleDegrees { get; private set; }
         public ThrowSettings settings => m_Settings;
 
         public ThrowSolver()
@@ -126,11 +142,14 @@ namespace KomariAR.FistGrab
         {
             settings.velocitySampleWindowSeconds = Mathf.Max(0.02f, settings.velocitySampleWindowSeconds);
             settings.minVelocitySegmentSeconds = Mathf.Clamp(settings.minVelocitySegmentSeconds, 1e-4f, settings.velocitySampleWindowSeconds);
+            settings.minAverageSamples = Mathf.Max(2, settings.minAverageSamples);
             settings.throwSpeedMultiplier = Mathf.Max(0.1f, settings.throwSpeedMultiplier);
             settings.minThrowSpeed = Mathf.Max(0f, settings.minThrowSpeed);
             settings.maxThrowSpeed = Mathf.Max(settings.minThrowSpeed, settings.maxThrowSpeed);
             settings.airDragPerSecond = Mathf.Max(0f, settings.airDragPerSecond);
             settings.gravity = Mathf.Max(0f, settings.gravity);
+            settings.minDownwardAngleForGravityDegrees = Mathf.Clamp(settings.minDownwardAngleForGravityDegrees, 0f, 90f);
+            settings.minShatterImpactSpeed = Mathf.Max(0f, settings.minShatterImpactSpeed);
             settings.stopSpeed = Mathf.Max(0f, settings.stopSpeed);
             settings.maxFlightDuration = Mathf.Max(0.05f, settings.maxFlightDuration);
             settings.maxDistanceFromHead = Mathf.Max(0.5f, settings.maxDistanceFromHead);
@@ -144,10 +163,27 @@ namespace KomariAR.FistGrab
             m_Samples.Clear();
         }
 
+        /// <summary>選択キャンセル時に履歴を破棄して投げずに止める。</summary>
+        public void CancelRelease()
+        {
+            Stop();
+            m_Samples.Clear();
+            lastEstimatedPeakVelocity = Vector3.zero;
+            lastLaunchVelocity = Vector3.zero;
+            lastLaunchDownwardAngleDegrees = 0f;
+        }
+
+        /// <summary>追跡復帰直後など、飛びのある履歴を投げ計算に使わないようクリアする。</summary>
+        public void ClearSamples()
+        {
+            m_Samples.Clear();
+        }
+
         /// <summary>飛行を止める。</summary>
         public void Stop()
         {
             isFlying = false;
+            isGravityActive = false;
             velocity = Vector3.zero;
             flightElapsed = 0f;
         }
@@ -166,8 +202,9 @@ namespace KomariAR.FistGrab
         }
 
         /// <summary>
-        /// 直近 velocitySampleWindowSeconds 間の履歴から、もっとも速かった区間の生速度ベクトルを求める。
-        /// グーを解く直前の減速に影響されず、振りのピーク速度と向きを取り出す。
+        /// 直近 velocitySampleWindowSeconds 間の履歴から、連続 minAverageSamples 点以上かつ
+        /// minVelocitySegmentSeconds（約 40 ms）以上の窓で最小二乗平均速度を求め、最も速い区間の速度を返す。
+        /// 単発フレームの揺れを抑えつつ、グー解除直前の減速に影響されず振りの速度を取り出す。
         /// </summary>
         public Vector3 EstimatePeakVelocity(float currentTime)
         {
@@ -177,44 +214,42 @@ namespace KomariAR.FistGrab
                 return Vector3.zero;
 
             var minSegment = m_Settings.minVelocitySegmentSeconds;
+            var minSamples = m_Settings.minAverageSamples;
             var bestVelocity = Vector3.zero;
             var bestSqrSpeed = -1f;
 
-            // 各サンプルから minSegment 以上離れた最初のサンプルとの区間速度を比較し、最速区間を選ぶ。
             for (var i = 0; i < count - 1; i++)
             {
-                var start = m_Samples[i];
+                var startTime = m_Samples[i].time;
                 for (var j = i + 1; j < count; j++)
                 {
-                    var dt = m_Samples[j].time - start.time;
-                    if (dt < minSegment)
+                    var sampleCount = j - i + 1;
+                    var dt = m_Samples[j].time - startTime;
+                    if (sampleCount < minSamples || dt < minSegment)
                         continue;
 
-                    var candidate = (m_Samples[j].position - start.position) / dt;
-                    var sqrSpeed = candidate.sqrMagnitude;
-                    if (sqrSpeed > bestSqrSpeed)
+                    if (TryComputeLinearRegressionVelocity(i, j, out var candidate))
                     {
-                        bestSqrSpeed = sqrSpeed;
-                        bestVelocity = candidate;
+                        var sqrSpeed = candidate.sqrMagnitude;
+                        if (sqrSpeed > bestSqrSpeed)
+                        {
+                            bestSqrSpeed = sqrSpeed;
+                            bestVelocity = candidate;
+                        }
                     }
                     break;
                 }
             }
 
-            // 履歴全体が minSegment より短い場合は、先頭〜末尾の区間速度を使う。
-            if (bestSqrSpeed < 0f)
-            {
-                var totalDt = m_Samples[count - 1].time - m_Samples[0].time;
-                if (totalDt < 1e-4f)
-                    return Vector3.zero;
-                bestVelocity = (m_Samples[count - 1].position - m_Samples[0].position) / totalDt;
-            }
+            // 履歴全体が最小サンプル数・最小時間幅に満たない場合は全体で推定する。
+            if (bestSqrSpeed < 0f && TryComputeLinearRegressionVelocity(0, count - 1, out var fallback))
+                bestVelocity = fallback;
 
             return bestVelocity;
         }
 
         /// <summary>
-        /// 最速区間の生速度にハンドトラッキング向け倍率（throwSpeedMultiplier）を掛けた初速を返す。
+        /// 最速平均区間の生速度にハンドトラッキング向け倍率（throwSpeedMultiplier）を掛けた初速を返す。
         /// </summary>
         public Vector3 EstimateReleaseVelocity(float currentTime)
         {
@@ -222,8 +257,21 @@ namespace KomariAR.FistGrab
         }
 
         /// <summary>
-        /// 離した瞬間に呼び出す。最速区間の生速度がしきい値以上なら倍率を掛けて飛行開始（true）、
-        /// 未満なら止めて false を返す。
+        /// 速度ベクトルが水平から下向きに何度傾いているかを返す（下向きが正、上向きが負）。
+        /// </summary>
+        public static float ComputeDownwardAngleDegrees(Vector3 velocity)
+        {
+            var speed = velocity.magnitude;
+            if (speed < 1e-6f)
+                return 0f;
+
+            var sinDown = Mathf.Clamp(-velocity.y / speed, -1f, 1f);
+            return Mathf.Asin(sinDown) * Mathf.Rad2Deg;
+        }
+
+        /// <summary>
+        /// 離した瞬間に呼び出す。生速度がしきい値以上なら倍率を掛けて飛行開始（true）、
+        /// 未満なら止めて false を返す。水平より 20° 以上下向きのときだけ重力を有効化する。
         /// </summary>
         public bool TryLaunch(float releaseTime)
         {
@@ -231,6 +279,8 @@ namespace KomariAR.FistGrab
             m_Samples.Clear();
 
             lastEstimatedPeakVelocity = peakVelocity;
+            lastLaunchDownwardAngleDegrees = ComputeDownwardAngleDegrees(peakVelocity);
+
             var rawSpeed = peakVelocity.magnitude;
             if (rawSpeed < m_Settings.minThrowSpeed)
             {
@@ -247,13 +297,15 @@ namespace KomariAR.FistGrab
             lastLaunchVelocity = launchVelocity;
             velocity = launchVelocity;
             flightElapsed = 0f;
+            isGravityActive = lastLaunchDownwardAngleDegrees >= m_Settings.minDownwardAngleForGravityDegrees;
             isFlying = true;
             return true;
         }
 
         /// <summary>
         /// 飛行中の位置を deltaTime 分だけ進める。
-        /// 窓の下端（nextPosition.y - bottomExtent）が floorY 以下になったら hitFloor = true で停止する。
+        /// 窓の下端（nextPosition.y - bottomExtent）が floorY 以下になったら hitFloor = true で停止し、
+        /// 下向き衝突速さが minShatterImpactSpeed 以上のときだけ shouldShatter = true にする。
         /// </summary>
         public ThrowStepResult Step(
             Vector3 currentPosition,
@@ -263,14 +315,15 @@ namespace KomariAR.FistGrab
             float deltaTime)
         {
             if (!isFlying || deltaTime <= 0f)
-                return new ThrowStepResult(currentPosition, isFlying, false, velocity, ThrowStopReason.None);
+                return new ThrowStepResult(currentPosition, isFlying, false, false, 0f, velocity, ThrowStopReason.None);
 
             flightElapsed += deltaTime;
 
             // 指数減衰を使うことでフレーム落ち（大きな deltaTime）でも速度が反転しない。
             var dragFactor = Mathf.Exp(-m_Settings.airDragPerSecond * deltaTime);
             var stepVelocity = velocity * dragFactor;
-            stepVelocity.y -= m_Settings.gravity * deltaTime;
+            if (isGravityActive)
+                stepVelocity.y -= m_Settings.gravity * deltaTime;
             velocity = stepVelocity;
 
             var nextPos = currentPosition + stepVelocity * deltaTime;
@@ -281,8 +334,17 @@ namespace KomariAR.FistGrab
             if (stepVelocity.y <= 0f && nextPos.y - clampedExtent <= floorY)
             {
                 nextPos.y = floorY + clampedExtent;
+                var impactDownwardSpeed = Mathf.Max(0f, -stepVelocity.y);
+                var shouldShatter = impactDownwardSpeed >= m_Settings.minShatterImpactSpeed;
                 Stop();
-                return new ThrowStepResult(nextPos, false, true, stepVelocity, ThrowStopReason.HitFloor);
+                return new ThrowStepResult(
+                    nextPos,
+                    false,
+                    true,
+                    shouldShatter,
+                    impactDownwardSpeed,
+                    stepVelocity,
+                    ThrowStopReason.HitFloor);
             }
 
             // 頭から 8m より遠くには行かせない。
@@ -293,23 +355,68 @@ namespace KomariAR.FistGrab
                 var dir = fromHead.sqrMagnitude > 1e-8f ? fromHead.normalized : Vector3.forward;
                 nextPos = headPosition + dir * m_Settings.maxDistanceFromHead;
                 Stop();
-                return new ThrowStepResult(nextPos, false, false, stepVelocity, ThrowStopReason.MaxDistance);
+                return new ThrowStepResult(nextPos, false, false, false, 0f, stepVelocity, ThrowStopReason.MaxDistance);
             }
 
             // 減速停止または最大飛行時間による停止。
             if (stepVelocity.magnitude < m_Settings.stopSpeed)
             {
                 Stop();
-                return new ThrowStepResult(nextPos, false, false, stepVelocity, ThrowStopReason.SlowedDown);
+                return new ThrowStepResult(nextPos, false, false, false, 0f, stepVelocity, ThrowStopReason.SlowedDown);
             }
 
             if (flightElapsed >= m_Settings.maxFlightDuration)
             {
                 Stop();
-                return new ThrowStepResult(nextPos, false, false, stepVelocity, ThrowStopReason.Timeout);
+                return new ThrowStepResult(nextPos, false, false, false, 0f, stepVelocity, ThrowStopReason.Timeout);
             }
 
-            return new ThrowStepResult(nextPos, true, false, stepVelocity, ThrowStopReason.None);
+            return new ThrowStepResult(nextPos, true, false, false, 0f, stepVelocity, ThrowStopReason.None);
+        }
+
+        bool TryComputeLinearRegressionVelocity(int startIndex, int endIndex, out Vector3 result)
+        {
+            var n = endIndex - startIndex + 1;
+            if (n < 2)
+            {
+                result = Vector3.zero;
+                return false;
+            }
+
+            var timeSpan = m_Samples[endIndex].time - m_Samples[startIndex].time;
+            if (timeSpan < 1e-4f)
+            {
+                result = Vector3.zero;
+                return false;
+            }
+
+            var tMean = 0f;
+            var pMean = Vector3.zero;
+            for (var k = startIndex; k <= endIndex; k++)
+            {
+                tMean += m_Samples[k].time;
+                pMean += m_Samples[k].position;
+            }
+            tMean /= n;
+            pMean /= n;
+
+            var denom = 0f;
+            var numer = Vector3.zero;
+            for (var k = startIndex; k <= endIndex; k++)
+            {
+                var dt = m_Samples[k].time - tMean;
+                denom += dt * dt;
+                numer += (m_Samples[k].position - pMean) * dt;
+            }
+
+            if (denom < 1e-8f)
+            {
+                result = Vector3.zero;
+                return false;
+            }
+
+            result = numer / denom;
+            return true;
         }
 
         void PruneOldSamples(float currentTime)

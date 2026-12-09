@@ -19,7 +19,10 @@ namespace KomariAR.FistGrab
         [SerializeField] Material m_ShardMaterial = null;
 
         [Header("割れる設定")]
-        [Tooltip("オフにすると、この窓は床に投げても割れずに止まる")]
+        // 実行時の可否（canShatter）は m_CanShatter に加えて m_CloseButton.activeSelf も必ず見る。
+        // そのため CreateWindowShell 後に閉じるボタンを隠す ConsultWindow.prefab は、
+        // シリアライズ上の m_CanShatter が true でも実行時は割れない。
+        [Tooltip("オフにすると、この窓は床に投げても割れずに止まる（実際の可否は CloseButton の表示状態も合わせて判定する）")]
         [SerializeField] bool m_CanShatter = true;
         [Tooltip("横方向の分割数（既定 5 × 4 = 20 個の破片）")]
         [SerializeField, Range(2, 8)] int m_Columns = 5;

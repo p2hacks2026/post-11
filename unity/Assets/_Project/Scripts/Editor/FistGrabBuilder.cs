@@ -39,6 +39,8 @@ namespace KomariAR.EditorTools
         /// <summary>
         /// CreateWindowShell で作ったウィンドウ土台へ WindowThrow / WindowShatter を付与する。
         /// シーン構築の後半で作られる ConsultWindow にも確実に組み込むために使用する。
+        /// ConsultWindow はこの呼び出しの後に CloseButton を非表示にするため、プレハブ上の m_CanShatter は
+        /// true のまま保存されるが、実行時は WindowShatter.canShatter が m_CloseButton.activeSelf を見て false になる。
         /// </summary>
         public static void AttachToWindowShell(
             GameObject root,

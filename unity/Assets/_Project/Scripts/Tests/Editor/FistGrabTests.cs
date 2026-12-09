@@ -28,6 +28,15 @@ namespace KomariAR.Tests.Editor
                 palm + Vector3.forward * (littleRatio * handSize));
         }
 
+        static void RecordConstantVelocity(ThrowSolver solver, Vector3 startPos, Vector3 velocity, float startTime, int sampleCount, float dt)
+        {
+            for (var i = 0; i < sampleCount; i++)
+            {
+                var elapsed = i * dt;
+                solver.RecordSample(startPos + velocity * elapsed, startTime + elapsed);
+            }
+        }
+
         [Test]
         public void FistGestureDetector_FistPose_RequiresTwoConsecutiveFramesToEnter()
         {
@@ -88,7 +97,7 @@ namespace KomariAR.Tests.Editor
         }
 
         [Test]
-        public void ThrowSolver_EstimateReleaseVelocity_PicksFastestSegmentAndAppliesMultiplier()
+        public void ThrowSolver_EstimateReleaseVelocity_UsesSmoothedPeakWindowAndAppliesMultiplier()
         {
             var solver = new ThrowSolver();
 
@@ -96,82 +105,158 @@ namespace KomariAR.Tests.Editor
             solver.RecordSample(new Vector3(10f, 0f, 0f), 0.00f);
             solver.RecordSample(new Vector3(5f, 0f, 0f), 0.05f);
 
-            // 直近 0.2 秒（t = 0.30 .. 0.50）の前半で (2, -1, 0) m/s で振り、後半はグー解除前に減速する。
+            // 直近 0.2 秒（t = 0.30 .. 0.46）の前半 4 サンプル（45 ms）で (2, -1, 0) m/s で振り、後半は減速する。
             var peakExpected = new Vector3(2f, -1f, 0f);
-            solver.RecordSample(new Vector3(0.00f, 0.00f, 0f), 0.30f);
-            solver.RecordSample(peakExpected * 0.04f, 0.34f); // 最速区間: (2, -1, 0) m/s
-            solver.RecordSample(peakExpected * 0.08f, 0.38f);
-            // 離す直前の減速（0.1 m/s 相当）
-            solver.RecordSample(peakExpected * 0.08f + new Vector3(0.006f, 0f, 0f), 0.44f);
-            solver.RecordSample(peakExpected * 0.08f + new Vector3(0.010f, 0f, 0f), 0.50f);
+            RecordConstantVelocity(solver, Vector3.zero, peakExpected, startTime: 0.30f, sampleCount: 4, dt: 0.015f);
+            var endOfSwing = peakExpected * 0.045f;
+            solver.RecordSample(endOfSwing + new Vector3(0.004f, 0f, 0f), 0.39f);
+            solver.RecordSample(endOfSwing + new Vector3(0.006f, 0f, 0f), 0.43f);
+            solver.RecordSample(endOfSwing + new Vector3(0.007f, 0f, 0f), 0.46f);
 
-            var peak = solver.EstimatePeakVelocity(0.50f);
-            Assert.That(Vector3.Distance(peak, peakExpected), Is.LessThan(0.01f));
+            var peak = solver.EstimatePeakVelocity(0.46f);
+            Assert.That(Vector3.Distance(peak, peakExpected), Is.LessThan(0.02f));
 
-            // ハンド向け倍率（既定 1.5 倍）が掛かる。
-            var release = solver.EstimateReleaseVelocity(0.50f);
-            Assert.That(Vector3.Distance(release, peakExpected * 1.5f), Is.LessThan(0.02f));
+            // 手のアタッチ姿勢向け倍率（既定 1.2 倍）が掛かる。
+            var release = solver.EstimateReleaseVelocity(0.46f);
+            Assert.That(Vector3.Distance(release, peakExpected * 1.2f), Is.LessThan(0.03f));
         }
 
         [Test]
-        public void ThrowSolver_BelowMinSpeed_DoesNotLaunch()
+        public void ThrowSolver_SingleFrameJitter_DoesNotLaunch()
         {
             var solver = new ThrowSolver();
-            // 生速度 0.3 m/s (< 0.5 m/s) でゆっくり動かして離す。
-            solver.RecordSample(new Vector3(0f, 1.2f, 0f), 0.00f);
-            solver.RecordSample(new Vector3(0.03f, 1.2f, 0f), 0.10f);
+            // 静止した手に 1 フレームだけ 10 mm の揺れが乗っても、約 40 ms の平均速度は 1.0 m/s 未満に収まる。
+            solver.RecordSample(Vector3.zero, 0.000f);
+            solver.RecordSample(Vector3.zero, 0.015f);
+            solver.RecordSample(new Vector3(0.010f, 0f, 0f), 0.030f);
+            solver.RecordSample(Vector3.zero, 0.045f);
+            solver.RecordSample(Vector3.zero, 0.060f);
 
-            var launched = solver.TryLaunch(0.10f);
+            Assert.That(solver.TryLaunch(0.060f), Is.False);
+            Assert.That(solver.isFlying, Is.False);
+        }
+
+        [Test]
+        public void ThrowSolver_BelowOneMeterPerSecond_DoesNotLaunch()
+        {
+            var solver = new ThrowSolver();
+            // 既定の最小速さ 1.0 m/s 未満（0.85 m/s）で離した場合は投げない。
+            RecordConstantVelocity(solver, new Vector3(0f, 1.2f, 0f), new Vector3(0.85f, 0f, 0f), startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+
+            var launched = solver.TryLaunch(0.06f);
             Assert.That(launched, Is.False);
             Assert.That(solver.isFlying, Is.False);
         }
 
         [Test]
-        public void ThrowSolver_DeceleratesUnderDragAndStops()
+        public void ThrowSolver_HorizontalThrow_WithDefaultSettings_DoesNotFall()
         {
-            var settings = ThrowSettings.CreateDefault();
-            // 重力 0 で純粋な空気抵抗（0.5/s）による 0.05 m/s 未満の減速停止を検証する。
-            settings.gravity = 0f;
-            settings.maxFlightDuration = 10f;
-            settings.maxDistanceFromHead = 100f;
-            var solver = new ThrowSolver(settings);
+            var solver = new ThrowSolver();
+            // 既定値（重力 6 m/s²、下向き角度しきい値 20°）のまま水平に 1.5 m/s で投げる。
+            RecordConstantVelocity(solver, new Vector3(0f, 1.2f, 0f), new Vector3(0f, 0f, 1.5f), startTime: 0.00f, sampleCount: 5, dt: 0.015f);
 
-            solver.RecordSample(Vector3.zero, 0.00f);
-            solver.RecordSample(new Vector3(0f, 0f, 0.08f), 0.10f); // 生 0.8 m/s × 1.5 = 1.2 m/s
-            Assert.That(solver.TryLaunch(0.10f), Is.True);
+            Assert.That(solver.TryLaunch(0.06f), Is.True);
+            Assert.That(solver.isGravityActive, Is.False);
 
-            var pos = new Vector3(0f, 1.5f, 0f);
+            var pos = new Vector3(0f, 1.2f, 0f);
+            var head = new Vector3(0f, 1.5f, 0f);
             var elapsed = 0f;
-            var lastReason = ThrowStopReason.None;
             const float dt = 0.05f;
-            while (solver.isFlying && elapsed < 10f)
+            while (solver.isFlying && elapsed < 5f)
             {
-                var step = solver.Step(pos, Vector3.zero, floorY: -10f, bottomExtent: 0.2f, deltaTime: dt);
+                var step = solver.Step(pos, head, floorY: 0f, bottomExtent: 0.2f, deltaTime: dt);
                 pos = step.nextPosition;
                 elapsed += dt;
-                lastReason = step.stopReason;
                 Assert.That(step.hitFloor, Is.False);
+                Assert.That(pos.y, Is.EqualTo(1.2f).Within(1e-4f));
             }
 
             Assert.That(solver.isFlying, Is.False);
-            Assert.That(lastReason, Is.EqualTo(ThrowStopReason.SlowedDown));
-            Assert.That(pos.z, Is.GreaterThan(1.5f));
+            Assert.That(pos.z, Is.GreaterThan(1.0f));
+        }
+
+        [Test]
+        public void ThrowSolver_DownwardThrow_StrongImpactShatters_WeakImpactStopsOnFloor()
+        {
+            // 1. 強く下向き（60° 下、2.0 m/s）に投げた場合: 重力が掛かり、1.5 m/s 以上で床に当たって割れる。
+            var strongSolver = new ThrowSolver();
+            var strongDir = new Vector3(0f, -Mathf.Sin(60f * Mathf.Deg2Rad), Mathf.Cos(60f * Mathf.Deg2Rad));
+            RecordConstantVelocity(strongSolver, new Vector3(0f, 1.2f, 0f), strongDir * 2.0f, startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+
+            Assert.That(strongSolver.TryLaunch(0.06f), Is.True);
+            Assert.That(strongSolver.isGravityActive, Is.True);
+
+            var pos = new Vector3(0f, 1.1f, 0f);
+            var head = new Vector3(0f, 1.5f, 0f);
+            const float floorY = 0f;
+            const float bottomExtent = 0.2f;
+            ThrowStepResult strongHit = default;
+
+            for (var i = 0; i < 200 && strongSolver.isFlying; i++)
+            {
+                strongHit = strongSolver.Step(pos, head, floorY, bottomExtent, deltaTime: 0.02f);
+                pos = strongHit.nextPosition;
+                if (strongHit.hitFloor)
+                    break;
+            }
+
+            Assert.That(strongHit.hitFloor, Is.True);
+            Assert.That(strongHit.shouldShatter, Is.True);
+            Assert.That(strongHit.impactDownwardSpeed, Is.GreaterThanOrEqualTo(1.5f));
+            Assert.That(pos.y, Is.EqualTo(floorY + bottomExtent).Within(1e-4f));
+
+            // 2. 弱く下向き（25° 下、1.05 m/s）に床のすぐ上から当てた場合: 床に届くが 1.5 m/s 未満なので割れずに止まる。
+            var weakSolver = new ThrowSolver();
+            var weakDir = new Vector3(0f, -Mathf.Sin(25f * Mathf.Deg2Rad), Mathf.Cos(25f * Mathf.Deg2Rad));
+            RecordConstantVelocity(weakSolver, new Vector3(0f, 0.22f, 0f), weakDir * 1.05f, startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+
+            Assert.That(weakSolver.TryLaunch(0.06f), Is.True);
+            Assert.That(weakSolver.isGravityActive, Is.True);
+
+            var weakPos = new Vector3(0f, floorY + bottomExtent + 0.02f, 0f);
+            ThrowStepResult weakHit = default;
+
+            for (var i = 0; i < 200 && weakSolver.isFlying; i++)
+            {
+                weakHit = weakSolver.Step(weakPos, head, floorY, bottomExtent, deltaTime: 0.02f);
+                weakPos = weakHit.nextPosition;
+                if (weakHit.hitFloor)
+                    break;
+            }
+
+            Assert.That(weakHit.hitFloor, Is.True);
+            Assert.That(weakHit.shouldShatter, Is.False);
+            Assert.That(weakHit.impactDownwardSpeed, Is.LessThan(1.5f));
+            Assert.That(weakSolver.isFlying, Is.False);
+            Assert.That(weakPos.y, Is.EqualTo(floorY + bottomExtent).Within(1e-4f));
+        }
+
+        [Test]
+        public void ThrowSolver_CanceledRelease_DoesNotLaunch()
+        {
+            var solver = new ThrowSolver();
+            // 速い振り（3.0 m/s）の履歴があっても、選択キャンセル時は投げずに履歴を破棄して止める。
+            RecordConstantVelocity(solver, new Vector3(0f, 1.2f, 0f), new Vector3(0f, -2.5f, 1.7f), startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+
+            solver.CancelRelease();
+
+            Assert.That(solver.isFlying, Is.False);
+            Assert.That(solver.velocity, Is.EqualTo(Vector3.zero));
+            Assert.That(solver.TryLaunch(0.06f), Is.False);
         }
 
         [Test]
         public void ThrowSolver_StopsAfterThreeSeconds()
         {
             var settings = ThrowSettings.CreateDefault();
-            // 距離上限で先に止まらないよう広く取り、3 秒経過での停止を検証する。
             settings.maxDistanceFromHead = 100f;
             var solver = new ThrowSolver(settings);
 
-            solver.RecordSample(Vector3.zero, 0.00f);
-            solver.RecordSample(new Vector3(0f, 0f, 0.10f), 0.10f); // 生 1.0 m/s × 1.5 = 1.5 m/s
-            Assert.That(solver.TryLaunch(0.10f), Is.True);
+            RecordConstantVelocity(solver, Vector3.zero, new Vector3(0f, 0f, 2.0f), startTime: 0.00f, sampleCount: 5, dt: 0.015f);
+            Assert.That(solver.TryLaunch(0.06f), Is.True);
 
-            var pos = new Vector3(0f, 50f, 0f);
-            var head = new Vector3(0f, 50f, 0f);
+            var pos = new Vector3(0f, 20f, 0f);
+            var head = new Vector3(0f, 20f, 0f);
             var elapsed = 0f;
             var lastReason = ThrowStopReason.None;
             const float dt = 0.05f;
@@ -186,40 +271,6 @@ namespace KomariAR.Tests.Editor
             Assert.That(solver.isFlying, Is.False);
             Assert.That(lastReason, Is.EqualTo(ThrowStopReason.Timeout));
             Assert.That(elapsed, Is.InRange(2.95f, 3.06f));
-        }
-
-        [Test]
-        public void ThrowSolver_ReachesFloor_ReportsHitAndClampsOnFloor()
-        {
-            var solver = new ThrowSolver();
-            // 床方向（下向き 1.0 m/s → 1.5 倍で 1.5 m/s）へ投げる。
-            solver.RecordSample(new Vector3(0f, 1.0f, 0f), 0.00f);
-            solver.RecordSample(new Vector3(0f, 0.9f, 0f), 0.10f);
-            Assert.That(solver.TryLaunch(0.10f), Is.True);
-
-            var pos = new Vector3(0f, 0.9f, 0f);
-            var head = new Vector3(0f, 1.3f, 0f);
-            const float floorY = 0f;
-            const float bottomExtent = 0.2f;
-            var hitFloor = false;
-            var lastReason = ThrowStopReason.None;
-
-            for (var i = 0; i < 200 && solver.isFlying; i++)
-            {
-                var step = solver.Step(pos, head, floorY, bottomExtent, deltaTime: 0.02f);
-                pos = step.nextPosition;
-                lastReason = step.stopReason;
-                if (step.hitFloor)
-                {
-                    hitFloor = true;
-                    break;
-                }
-            }
-
-            Assert.That(hitFloor, Is.True);
-            Assert.That(lastReason, Is.EqualTo(ThrowStopReason.HitFloor));
-            Assert.That(solver.isFlying, Is.False);
-            Assert.That(pos.y, Is.EqualTo(floorY + bottomExtent).Within(1e-4f));
         }
     }
 }
