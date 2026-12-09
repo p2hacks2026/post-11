@@ -1,6 +1,7 @@
 import asyncio
 import json
 from threading import Event
+from unittest.mock import AsyncMock
 
 import httpx
 import numpy as np
@@ -93,7 +94,9 @@ def test_llama_stream_assembles_text_finish_reason_and_timings():
     asyncio.run(run())
 
 
-def test_prime_renders_fixed_prompt_once_and_reuses_it():
+def test_prime_renders_fixed_prompt_once_and_skips_intent_when_off(monkeypatch):
+    monkeypatch.setenv("INSPIRE_INTENT_LLM", "off")
+
     async def run():
         requests = []
         fixed_prompt = "固定部分<|im_start|>user\n"
@@ -108,10 +111,16 @@ def test_prime_renders_fixed_prompt_once_and_reuses_it():
             return httpx.Response(200, json={})
 
         llama = Llama(transport=httpx.MockTransport(handler))
+        inference = Inference(None, None, llama)
+        classify_intent = AsyncMock(wraps=llama.classify_intent)
+        monkeypatch.setattr(llama, "classify_intent", classify_intent)
         try:
             await llama.prime()
             await llama.prime()
+            assert await inference.classify_intent("", "架空の相談", 1) is None
+            classify_intent.assert_not_awaited()
         finally:
+            inference.close()
             await llama.http.aclose()
 
         first, second, *primes = requests
@@ -125,19 +134,30 @@ def test_prime_renders_fixed_prompt_once_and_reuses_it():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("probability", "expected"), [(0.95, "end"), (0.7, "continue"), (None, None)])
+@pytest.mark.parametrize(("probability", "expected"), [
+    (0.95, "end"), (0.9, "end"), (0.7, "continue"), (None, None),
+])
 def test_llama_intent_uses_separate_slot_and_checks_probability(monkeypatch, probability, expected):
     monkeypatch.setattr(models, "INTENT_END_THRESHOLD", 0.9)
 
     async def run():
         requests = []
+        tokenize_labels = []
 
         def handler(request):
             payload = json.loads(request.content)
+            if request.url.path == "/apply-template":
+                return httpx.Response(200, json={
+                    "prompt": "固定<|im_start|>user\n" + payload["messages"][-1]["content"],
+                })
             if request.url.path == "/tokenize":
                 token_ids = {"end": 10, "continue": 20}
-                return httpx.Response(200, json={"tokens": [token_ids[payload["content"]]]})
+                label = payload["content"]
+                tokenize_labels.append(label)
+                return httpx.Response(200, json={"tokens": [token_ids[label]]})
             assert request.url.path == "/completion"
+            if payload["id_slot"] == 0:
+                return httpx.Response(200, json={})
             requests.append(payload)
             assert payload["id_slot"] == 1
             assert payload["cache_prompt"] is True
@@ -145,6 +165,11 @@ def test_llama_intent_uses_separate_slot_and_checks_probability(monkeypatch, pro
                 assert payload["prompt"] == INTENT_PREFIX
                 return httpx.Response(200, json={})
             assert payload["n_probs"] == 2
+            assert payload["post_sampling_probs"] is True
+            assert payload["temperature"] == 1
+            assert payload["n_predict"] == 1
+            assert payload["top_k"] == 2
+            assert payload["samplers"] == ["top_k"]
             assert payload["logit_bias"] == [[10, 100], [20, 100]]
             assert payload["grammar"] == 'root ::= "end" | "continue"'
             assert payload["prompt"].startswith(INTENT_PREFIX)
@@ -152,7 +177,7 @@ def test_llama_intent_uses_separate_slot_and_checks_probability(monkeypatch, pro
             assert json.loads(dialogue) == {
                 "AI": "ほかにありますか？", "user": "大丈夫です",
             }
-            body = {"truncated": False}
+            body = {"truncated": False, "timings": {"cache_n": 17, "prompt_n": 32}}
             if probability is not None:
                 body["completion_probabilities"] = [{"top_probs": [
                     {"id": 10, "prob": probability}, {"id": 20, "prob": 1 - probability},
@@ -162,12 +187,48 @@ def test_llama_intent_uses_separate_slot_and_checks_probability(monkeypatch, pro
         llama = Llama(transport=httpx.MockTransport(handler))
         inference = Inference(None, None, llama)
         try:
-            intent = await inference.classify_intent("ほかにありますか？", "大丈夫です", 1)
-            assert intent == expected
-            assert [payload["n_predict"] for payload in requests] == [0, 1]
+            await llama.prime()
+            await llama.prime()
+            assert tokenize_labels == ["end", "continue"]
+            assert [payload["n_predict"] for payload in requests] == [0, 0]
+            decision = await inference.classify_intent("ほかにありますか？", "大丈夫です", 1)
+            assert decision == (models.IntentDecision(expected, 17, 32) if expected else None)
+            assert [payload["n_predict"] for payload in requests] == [0, 0, 1]
         finally:
             inference.close()
             await llama.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_intent_cooldown_after_three_consecutive_failures(monkeypatch):
+    async def run():
+        class Stub:
+            calls = 0
+
+            async def classify_intent(self, _previous, _utterance):
+                self.calls += 1
+                if self.calls == 2:
+                    await asyncio.Future()
+                if self.calls < 4:
+                    raise RuntimeError("private upstream content")
+                return models.IntentDecision("continue")
+
+        now = 100
+        monkeypatch.setattr(models, "monotonic", lambda: now)
+        llm = Stub()
+        inference = Inference(None, None, llm)
+        try:
+            for _ in range(3):
+                assert await inference.classify_intent("", "架空の相談", 0.01) is None
+            now += 59
+            assert await inference.classify_intent("", "架空の相談", 1) is None
+            assert llm.calls == 3
+            now += 1
+            assert await inference.classify_intent("", "架空の相談", 1) == models.IntentDecision("continue")
+            assert llm.calls == 4
+        finally:
+            inference.close()
 
     asyncio.run(run())
 

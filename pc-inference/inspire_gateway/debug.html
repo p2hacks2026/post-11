@@ -110,6 +110,8 @@
     const timings = append(card, 'div', undefined, 'timings');
     append(timings, 'span', `認識 ${time(turn.transcript?.asr_ms)}`);
     append(timings, 'span', `終了判定 ${time(turn.transcript?.intent_ms)}`);
+    if (turn.transcript?.intent_cache_n != null) append(timings, 'span', `判定キャッシュ ${turn.transcript.intent_cache_n} トークン`);
+    if (turn.transcript?.intent_prompt_n != null) append(timings, 'span', `判定入力 ${turn.transcript.intent_prompt_n} トークン`);
     append(timings, 'span', `生成 ${time(generation?.llm_ms)}`);
     append(timings, 'span', `合計 ${time(turn.total_ms)}`);
     if (generation?.prompt_ms != null) append(timings, 'span', `プロンプト ${time(generation.prompt_ms)}`);

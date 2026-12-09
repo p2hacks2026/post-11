@@ -17,7 +17,7 @@ from .work_context import Statement, WorkContext
 
 LOGGER = logging.getLogger(__name__)
 BENCHMARK_LOGGER = logging.getLogger("uvicorn.error")
-TRANSCRIPT_SEND_MARGIN_SECS = 0.02
+TRANSCRIPT_SEND_MARGIN_SECS = 0.05
 ERROR_MESSAGES = {
     "consent_required": "Both microphone and PC transmission consent are required.",
     "bad_request": "Invalid consultation message.",
@@ -120,6 +120,7 @@ class Consultation:
             self.audio = None
 
     def clear_work_context(self):
+        self.previous_reply = ""
         self.context_transcripts.clear()
         self.pending_context_replies.clear()
         self.context_generation += 1
@@ -225,21 +226,24 @@ class Consultation:
         intent_started_at = time.perf_counter()
         intent = classify(text)
         intent_source = "rule"
-        if intent == "continue":
+        decision = None
+        if intent == "continue" and self.inference.intent_llm_enabled:
             remaining_secs = expires_at - intent_started_at - TRANSCRIPT_SEND_MARGIN_SECS
-            llm_intent = await self.inference.classify_intent(
+            decision = await self.inference.classify_intent(
                 self.previous_reply, text, remaining_secs,
             )
-            if llm_intent is None:
+            if decision is None:
                 intent_source = "fallback"
             else:
-                intent, intent_source = llm_intent, "llm"
+                intent, intent_source = decision.intent, "llm"
         intent_debug = None
         if self.debug_turns is not None:
             intent_debug = {
                 "intent_source": intent_source,
                 "intent_ms": (time.perf_counter() - intent_started_at) * 1000,
             }
+            if decision is not None:
+                intent_debug.update(intent_cache_n=decision.cached_tokens, intent_prompt_n=decision.prompt_tokens)
         last = utterances[-1]
         return {
             "type": "transcript", "job_id": request.job_id, "turn_id": request.turn_id,
@@ -277,7 +281,6 @@ class Consultation:
             text, reason = FALLBACK, "error"
             finish_reason = "error"
         self._benchmark_generation(request.job_id, finish_reason, end_ms - start_ms, completion)
-        self.previous_reply = text
         debug_frame = None
         if self.debug_turns is not None:
             llm_ms = end_ms - (debug_start_ms if reason == "error" else start_ms)
@@ -322,6 +325,8 @@ class Consultation:
         elif turn_id in self.transcripts:
             self.displayable[job_id] = (self.transcripts[turn_id], metadata)
         debug_frame = generation[0] if generation is not None else None
+        if result["type"] == "reply" and not result["fallback"] and context_generation == self.context_generation:
+            self.previous_reply = result["text"]
         if (
             result["type"] == "reply"
             and not result["fallback"]

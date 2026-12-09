@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import re
+from time import monotonic
 from typing import Protocol
 import unicodedata
 
@@ -202,6 +203,8 @@ def _parse_stream_chunk(
 REPLY_SLOT = 0
 INTENT_SLOT = 1
 INTENT_TIMEOUT_SECS = 1.5
+INTENT_FAILURE_LIMIT = 3
+INTENT_COOLDOWN_SECS = 60
 INTENT_END_THRESHOLD = 0.999877
 INTENT_INSTRUCTION = (
     "相談をここで締める返答だけend。明確な別れ・締めのお礼・終了指示もend。"
@@ -211,11 +214,27 @@ INTENT_INSTRUCTION = (
 INTENT_PREFIX = f"<|im_start|>system\n{INTENT_INSTRUCTION}<|im_end|>\n<|im_start|>user\n"
 
 
+def is_intent_llm_enabled() -> bool:
+    return os.getenv("INSPIRE_INTENT_LLM", "on").strip().lower() != "off"
+
+
+@dataclass(frozen=True)
+class IntentDecision:
+    intent: str
+    cached_tokens: int | None = None
+    prompt_tokens: int | None = None
+
+
 class Llama:
-    def __init__(self, transport: httpx.AsyncBaseTransport | None = None, *, base_url: str = LLAMA_URL):
+    def __init__(
+        self, transport: httpx.AsyncBaseTransport | None = None, *, base_url: str = LLAMA_URL,
+        use_intent_slot: bool = True,
+    ):
         self.benchmark = is_llm_benchmark()
         self.fixed_prompt: str | None = None
         self.has_intent_cache = False
+        self.intent_llm_enabled = use_intent_slot and is_intent_llm_enabled()
+        self.warned_about_intent_prime = False
         self.intent_token_ids: dict[str, int] = {}
         self.http = httpx.AsyncClient(
             base_url=base_url, timeout=15, trust_env=False, transport=transport,
@@ -240,21 +259,16 @@ class Llama:
         })
         response.raise_for_status()
 
-        if self.has_intent_cache:
-            await self._prime_intent()
+        if self.intent_llm_enabled:
+            self.has_intent_cache = False
+            try:
+                await self._prime_intent()
+            except Exception:
+                if not self.warned_about_intent_prime:
+                    LOGGER.warning("Could not prepare the LLM intent classifier.")
+                    self.warned_about_intent_prime = True
 
     async def _prime_intent(self) -> None:
-        response = await self.http.post("/completion", json={
-            "prompt": INTENT_PREFIX, "n_predict": 0, "cache_prompt": True, "id_slot": INTENT_SLOT,
-        })
-        response.raise_for_status()
-        self.has_intent_cache = True
-
-    async def classify_intent(self, previous_reply: str, utterance: str) -> str:
-        end_probability = await self.intent_end_probability(previous_reply, utterance)
-        return "end" if end_probability >= INTENT_END_THRESHOLD else "continue"
-
-    async def intent_end_probability(self, previous_reply: str, utterance: str) -> float:
         if not self.intent_token_ids:
             token_ids = {}
             for label in ("end", "continue"):
@@ -263,8 +277,26 @@ class Llama:
                 token_id, = response.json()["tokens"]
                 token_ids[label] = token_id
             self.intent_token_ids = token_ids
+        response = await self.http.post("/completion", json={
+            "prompt": INTENT_PREFIX, "n_predict": 0, "cache_prompt": True, "id_slot": INTENT_SLOT,
+        })
+        response.raise_for_status()
+        self.has_intent_cache = True
+
+    async def classify_intent(self, previous_reply: str, utterance: str) -> IntentDecision:
+        end_probability, cached_tokens, prompt_tokens = await self._score_intent(previous_reply, utterance)
+        intent = "end" if end_probability >= INTENT_END_THRESHOLD else "continue"
+        return IntentDecision(intent, cached_tokens, prompt_tokens)
+
+    async def intent_end_probability(self, previous_reply: str, utterance: str) -> float:
+        end_probability, _, _ = await self._score_intent(previous_reply, utterance)
+        return end_probability
+
+    async def _score_intent(
+        self, previous_reply: str, utterance: str,
+    ) -> tuple[float, int | None, int | None]:
         if not self.has_intent_cache:
-            await self._prime_intent()
+            raise RuntimeError("LLM intent classifier is unavailable.")
         dialogue = json.dumps(
             {"AI": previous_reply, "user": utterance}, ensure_ascii=False,
         ).replace("<", r"\u003c")
@@ -289,7 +321,16 @@ class Llama:
         total_probability = end_probability + continue_probability
         if total_probability == 0:
             raise ValueError("Missing llama-server intent probabilities.")
-        return end_probability / total_probability
+        timings = payload.get("timings")
+        if not isinstance(timings, dict):
+            timings = {}
+        cached_tokens = timings.get("cache_n")
+        prompt_tokens = timings.get("prompt_n")
+        return (
+            end_probability / total_probability,
+            cached_tokens if type(cached_tokens) is int else None,
+            prompt_tokens if type(prompt_tokens) is int else None,
+        )
 
     async def __call__(self, messages: list[dict[str, str]], *, on_first_text=None) -> Completion:
         return await self._stream_completion({
@@ -426,6 +467,9 @@ class Inference:
         self.llm_slot = asyncio.Lock()
         self.prime_tasks: set[asyncio.Task] = set()
         self.llm_ready = True
+        self.intent_llm_enabled = is_intent_llm_enabled()
+        self.intent_consecutive_failures = 0
+        self.intent_retry_at = 0.0
 
     async def transcribe(self, samples: np.ndarray, clock, *, may_start=None) -> tuple[str, float, float] | None:
         def decode():
@@ -461,18 +505,29 @@ class Inference:
 
     async def classify_intent(
         self, previous_reply: str, utterance: str, remaining_secs: float,
-    ) -> str | None:
+    ) -> IntentDecision | None:
+        if not self.intent_llm_enabled or monotonic() < self.intent_retry_at:
+            return None
         if not self.llm_ready or self._has_pending_prime() or self.llm_slot.locked():
             return None
         timeout = min(INTENT_TIMEOUT_SECS, remaining_secs)
         if timeout <= 0:
             return None
         try:
-            async with self.llm_slot, asyncio.timeout(timeout):
-                return await self.llm.classify_intent(previous_reply, utterance)
+            async with asyncio.timeout(timeout):
+                async with self.llm_slot:
+                    if monotonic() < self.intent_retry_at:
+                        return None
+                    decision = await self.llm.classify_intent(previous_reply, utterance)
         except Exception:
             # Engine exceptions may contain dialogue.
+            self.intent_consecutive_failures += 1
+            if self.intent_consecutive_failures >= INTENT_FAILURE_LIMIT:
+                self.intent_retry_at = monotonic() + INTENT_COOLDOWN_SECS
+                self.intent_consecutive_failures = 0
             return None
+        self.intent_consecutive_failures = 0
+        return decision
 
     async def generate(self, messages, clock) -> tuple[Completion, float, float]:
         while True:

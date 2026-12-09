@@ -110,7 +110,8 @@ async def evaluate_replies(llama, *, classify_with_llm):
             if classify_with_llm:
                 try:
                     async with asyncio.timeout(INTENT_TIMEOUT_SECS):
-                        intent = await llama.classify_intent(previous, utterance)
+                        decision = await llama.classify_intent(previous, utterance)
+                        intent = decision.intent
                 except Exception:
                     pass
             context = Context(work_context="", history=history[-6:], utterance=utterance)
@@ -149,7 +150,7 @@ async def run(args, *, baseline, output, intents_only=False):
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     ) as server:
         output["pid"] = server.pid
-        llama = Llama(base_url=f"http://127.0.0.1:{PORT}")
+        llama = Llama(base_url=f"http://127.0.0.1:{PORT}", use_intent_slot=not baseline)
         try:
             await warm_llama(llama)
             if intents_only:

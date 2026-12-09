@@ -14,7 +14,7 @@ from inspire_gateway.app import create_app
 from inspire_gateway.debug import DebugTurns, MAX_DEBUG_TURNS
 from inspire_gateway.language import FALLBACK, FIXED_MESSAGE_COUNT
 from inspire_gateway import models
-from inspire_gateway.models import Completion, Inference, Segment, VadFrame
+from inspire_gateway.models import Completion, Inference, IntentDecision, Segment, VadFrame
 from test_protocol import CONTEXT, HELLO, JOB
 
 URL = "ws://127.0.0.1:18765/v1/consult"
@@ -69,7 +69,7 @@ class StubLlm:
             await asyncio.Future()
         if self.intent is None:
             raise RuntimeError("private upstream content")
-        return self.intent
+        return IntentDecision(self.intent, cached_tokens=17, prompt_tokens=32)
 
 
 @pytest.fixture
@@ -263,6 +263,9 @@ def test_transcript_intent_and_previous_reply(
     turns = client.get("/debug/turns").json()["turns"]
     turn, = [turn for turn in turns if turn["turn_id"] == 2]
     assert turn["transcript"]["intent_source"] == intent_source
+    if intent_source == "llm":
+        assert turn["transcript"]["intent_cache_n"] == 17
+        assert turn["transcript"]["intent_prompt_n"] == 32
 
 
 @pytest.mark.parametrize(("gateway", "opt_in"), [(False, True), (True, False), (True, True)], indirect=["gateway"])
