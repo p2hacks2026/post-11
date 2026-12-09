@@ -6,13 +6,15 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 from typing import Protocol
+import unicodedata
 
 import httpx
 import numpy as np
 import sherpa_onnx
 
-from .language import fixed_messages
+from .language import LINE_BREAK, fixed_messages
 from .work_context import ContextDelta, STATEMENT_LABELS
 
 LOGGER = logging.getLogger(__name__)
@@ -24,6 +26,26 @@ VAD_BUFFER_SAMPLES = VAD_BUFFER_SECS * SAMPLE_RATE
 LLAMA_URL = "http://127.0.0.1:8090"
 PRIME_RETRY_DELAYS_SECS = (0.5, 1, 2)
 MIN_QUOTED_CHARS = 4
+NEGATION_MARKERS = (
+    "ない", "ません", "なかった", "ず", "不要", "いらない",
+    "やめる", "やめた", "やめ", "なし", "不可", "禁止",
+)
+QUOTE_SENTENCE_BOUNDARY = re.compile(rf"[。！？!?]|{LINE_BREAK.pattern}")
+
+
+def _normalize_quote(text: str) -> str:
+    return "".join(
+        char for char in unicodedata.normalize("NFKC", text).casefold()
+        if not char.isspace() and unicodedata.category(char)[0] not in "PSZ"
+    )
+
+
+def _has_quote_content(text: str) -> bool:
+    return any(
+        (char.isascii() and char.isalnum())
+        or unicodedata.name(char, "").startswith(("CJK UNIFIED IDEOGRAPH-", "KATAKANA LETTER "))
+        for char in text
+    )
 
 
 @dataclass
@@ -288,16 +310,40 @@ class Llama:
             raise ValueError("Incomplete work context.")
         delta = ContextDelta.model_validate_json(completion.text)
 
-        def is_quoted(text: str, quoted_entries) -> bool:
-            excerpt = text.strip().rstrip("。！？!?")
-            return len(excerpt) >= MIN_QUOTED_CHARS and any(excerpt in entry.text for entry in quoted_entries)
+        def is_quoted(text: str, normalized_sentences: list[str]) -> bool:
+            excerpt = _normalize_quote(text)
+            excerpt_chars = len(excerpt)
+            if excerpt_chars < MIN_QUOTED_CHARS:
+                return False
+            excerpt_is_negative = any(marker in excerpt for marker in NEGATION_MARKERS)
+            matching_sentences = [
+                sentence for sentence in normalized_sentences
+                if any(marker in sentence for marker in NEGATION_MARKERS) == excerpt_is_negative
+            ]
+            required_chars = max(MIN_QUOTED_CHARS, (excerpt_chars + 1) // 2)
+            # Any shared substring at the threshold satisfies the longest-match rule.
+            for start in range(excerpt_chars - required_chars + 1):
+                fragment = excerpt[start:start + required_chars]
+                if _has_quote_content(fragment) and any(
+                    fragment in sentence for sentence in matching_sentences
+                ):
+                    return True
+            return False
 
-        user_entries = [entry for entry in entries if entry.source in ("monologue", "consult_user")]
+        normalized_sentences = [
+            (_normalize_quote(sentence), entry.source)
+            for entry in entries
+            for sentence in QUOTE_SENTENCE_BOUNDARY.split(entry.text)
+        ]
+        sentences = [text for text, _ in normalized_sentences]
+        user_sentences = [
+            text for text, source in normalized_sentences if source in ("monologue", "consult_user")
+        ]
         return delta.model_copy(update={
-            "purpose": delta.purpose if is_quoted(delta.purpose, user_entries) else "",
-            "current_issue": delta.current_issue if is_quoted(delta.current_issue, user_entries) else "",
-            "ideas_add": [item for item in delta.ideas_add if is_quoted(item, entries)],
-            "open_issues_add": [item for item in delta.open_issues_add if is_quoted(item, entries)],
+            "purpose": delta.purpose if is_quoted(delta.purpose, user_sentences) else "",
+            "current_issue": delta.current_issue if is_quoted(delta.current_issue, user_sentences) else "",
+            "ideas_add": [item for item in delta.ideas_add if is_quoted(item, sentences)],
+            "open_issues_add": [item for item in delta.open_issues_add if is_quoted(item, sentences)],
         })
 
 

@@ -314,18 +314,35 @@ def test_context_api_and_latest_consultation_summary(context_gateway):
 
 
 @pytest.mark.parametrize("malformed", [True, False])
-def test_llama_context_schema_and_extracts_quoted_ideas(malformed):
+@pytest.mark.parametrize(("purpose", "expected_purpose"), [
+    ("作業：ＡＢＣＤ", "作業：ＡＢＣＤ"),
+    ("AIの発言", ""),
+    ("別の発言", ""),
+    ("まったく別の内容を長々と掲げるABCD", ""),
+    ("認証を使わない", ""),
+    ("ログイン画面作成は不要", ""),
+    ("サーバーを使うのはやめる", ""),
+    ("認証", ""),
+    ("通信を許可しない", "通信を許可しない"),
+    ("通信を許可する", ""),
+    ("始点終点", ""),
+])
+def test_llama_context_schema_and_checks_quote_overlap(malformed, purpose, expected_purpose):
     def handler(request):
         payload = json.loads(request.content)
         assert set(payload["response_format"]["schema"]["required"]) == set(EMPTY_DELTA)
         assert payload["max_tokens"] == 400
         assert payload["stream"] is True
         assert "相談（AI）の発言は利用者の考えとして扱わず" in payload["messages"][0]["content"]
-        assert '相談（本人）："本人の発言"' in payload["messages"][1]["content"]
+        assert '相談（本人）："本人の発言・ab cd"' in payload["messages"][1]["content"]
         assert '相談（AI）："AIの発言"' in payload["messages"][1]["content"]
         reply = "{invalid" if malformed else json.dumps({
-            **EMPTY_DELTA, "purpose": "AIの発言",
-            "current_issue": "本人の発言", "ideas_add": ["本人の発言", "発言", "AIの発言", "発言にない案"],
+            **EMPTY_DELTA, "purpose": purpose,
+            "current_issue": "本人の発言",
+            "ideas_add": [
+                "本人の発言", "発言", "AIの発言", "発言にない案",
+                "音を追加してみる", "すごーいね", "くり々かえす",
+            ],
         })
         chunk = json.dumps({"choices": [{"finish_reason": "stop", "delta": {"content": reply}}]})
         return httpx.Response(200, text=f"data: {chunk}\n\ndata: [DONE]\n\n")
@@ -335,7 +352,14 @@ def test_llama_context_schema_and_extracts_quoted_ideas(malformed):
         try:
             summary = WorkSummary.model_validate(SUMMARY)
             entries = [
-                Statement("time", "consult_user", "本人の発言"),
+                Statement("time", "consult_user", "本人の発言・ab cd"),
+                Statement("time", "monologue", "色を変えてみる"),
+                Statement("time", "monologue", "認証を使う。テストは書かない"),
+                Statement("time", "monologue", "ログイン画面作成を進める"),
+                Statement("time", "monologue", "サーバーを使う"),
+                Statement("time", "monologue", "すごーいね、くり々かえす"),
+                Statement("time", "monologue", "通信を許可しない！接続は続ける"),
+                Statement("time", "monologue", "始点\n終点"),
                 Statement("time", "consult_ai", "AIの発言"),
             ]
             if malformed:
@@ -343,7 +367,7 @@ def test_llama_context_schema_and_extracts_quoted_ideas(malformed):
                     await llama.integrate_context(summary, entries)
             else:
                 delta = await llama.integrate_context(summary, entries)
-                assert delta.purpose == ""
+                assert delta.purpose == expected_purpose
                 assert delta.current_issue == "本人の発言"
                 assert delta.ideas_add == ["本人の発言", "AIの発言"]
         finally:
