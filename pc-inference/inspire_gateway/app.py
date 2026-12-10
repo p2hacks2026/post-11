@@ -9,6 +9,7 @@ import httpx
 import numpy as np
 
 from .context_page import add_context_routes
+from .context_socket import add_context_socket
 from .debug import DebugTurns, add_debug_routes, allows_websocket
 from .listen import Listener, recognize_monologues
 from .metrics import append_metric
@@ -104,6 +105,7 @@ def create_app(
             work_context.listener.clear_audio()
 
     add_context_routes(app, work_context, port, get_inference, clear_work_context)
+    add_context_socket(app, work_context, port, get_inference)
 
     @app.get("/health")
     async def health():
