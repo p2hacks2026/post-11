@@ -1,0 +1,11 @@
+# gitleaks の設定。既定のルールはそのまま使い、誤検出だけを除く。
+[extend]
+useDefault = true
+
+# XRI の `m_LinkedInteractable = grabInteractable;` を、名前の "LinkedIn" と右辺の 16 文字から
+# LinkedIn の鍵と誤検出するため、この変数名を含む行だけを除く（鍵ではない）。
+[[allowlists]]
+description = "m_LinkedInteractable は LinkedIn の鍵ではない"
+targetRules = ["linkedin-client-secret"]
+regexTarget = "line"
+regexes = ['''m_LinkedInteractable''']
