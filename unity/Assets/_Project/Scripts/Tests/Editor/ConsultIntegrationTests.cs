@@ -301,30 +301,29 @@ namespace KomariAR.Tests.Editor
             rig.controller.SetInference(fake);
             rig.controller.SetAudioCapture(capture);
             rig.bridge.SetVoiceInputControl(voice);
+            rig.bridge.monologueListener.SetClient(new StubMonologueListenClient());
+            rig.bridge.monologueListener.SetAudioCapture(new StubAudioCapture());
 
             Assert.That(rig.controller.CurrentState, Is.EqualTo(ConsultState.Idle));
             Assert.That(rig.controller.HasFullConsent, Is.False);
             Assert.That(rig.consentArea.activeSelf, Is.False);
             Assert.That(voice.IsBlocked, Is.False);
 
-            // 1. 相談ボタン → 同意待ちへ遷移し、聞き取り中の VoiceInput を止めてブロック
+            // 1. 未同意で相談ボタン → 同意待ちへ遷移し、共通の同意パネルを出す。聞き取り中の VoiceInput を止めてブロック
             rig.openButton.onClick.Invoke();
             Assert.That(rig.controller.CurrentState, Is.EqualTo(ConsultState.WaitingConsent));
-            Assert.That(rig.consentArea.activeSelf, Is.True);
-            Assert.That(rig.consentButton.interactable, Is.False);
+            Assert.That(rig.bridge.isConsentPromptVisible, Is.True);
+            Assert.That(rig.consentArea.activeSelf, Is.False);
             Assert.That(voice.IsListening, Is.False);
             Assert.That(voice.CancelCount, Is.EqualTo(1));
             Assert.That(voice.IsBlocked, Is.True);
             Assert.That(capture.StartCount, Is.EqualTo(0));
 
-            // 2. 同意（1 つ目だけでは不可、2 つともチェックすると許可ボタン有効化 → 押下）
-            rig.micToggle.isOn = true;
-            Assert.That(rig.consentButton.interactable, Is.False);
-            rig.sendToggle.isOn = true;
-            Assert.That(rig.consentButton.interactable, Is.True);
-
-            rig.consentButton.onClick.Invoke();
+            // 2. 「同意する」1 回で相談が始まり、独り言の記録も有効になる
+            rig.bridge.AcceptConsent();
             Assert.That(rig.controller.CurrentState, Is.EqualTo(ConsultState.Greeting));
+            Assert.That(rig.bridge.isConsentPromptVisible, Is.False);
+            Assert.That(rig.bridge.monologueListener.IsUserRecordingEnabled, Is.True);
             Assert.That(rig.consentArea.activeSelf, Is.False);
             Assert.That(rig.panelView.CurrentMainText, Is.EqualTo(ConsultTexts.Greeting));
             Assert.That(capture.IsCapturing, Is.True);

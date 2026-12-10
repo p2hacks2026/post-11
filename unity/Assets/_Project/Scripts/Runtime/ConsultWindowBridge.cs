@@ -15,7 +15,7 @@ namespace KomariAR
     /// <summary>
     /// チームの FloatingWindow / VoiceInput と、相談パッケージ（ConsultController / MonologueListenController）をつなぐコンポーネント。
     /// ・相談開始時の VoiceInput 停止と相談中の開始抑止、および独り言聞き取りとのマイク排他
-    /// ・相談の 2 項目同意 UI と、独り言記録の同意確認 UI（いずれもディスク非保存）
+    /// ・起動時に 1 回だけ出す同意（独り言の記録と相談の両方。ディスク非保存）と、同意後の独り言の常時記録
     /// ・起動時の頭基準の初期配置（他の窓と重ならない正面やや右側）
     /// ・Editor 再生（XR なし）で偽の推論へ切り替えて一周確認するためのデバッグ操作
     /// </summary>
@@ -104,10 +104,6 @@ namespace KomariAR
         [SerializeField] Toggle m_SendToPcConsentToggle;
         [SerializeField] Button m_ConsentConfirmButton;
 
-        [Header("独り言の記録")]
-        [Tooltip("ON にすると起動時に同意確認を出し、同意後に自動で独り言の記録を始める。")]
-        [SerializeField] bool m_AutoStartListening = false;
-
         [Header("起動時の置き場所（頭から見て）")]
         [SerializeField] bool m_PlaceOnStart = true;
         [Tooltip("正面からの角度 [度]。プラスで右")]
@@ -155,13 +151,14 @@ namespace KomariAR
         const float k_IdleHintAnchorMinY = 0.66f;
         const float k_IdleHintAnchorMaxY = 0.96f;
 
-        // 独り言の同意確認パネル内のボタン配置（Content 700x340px 内）
-        const float k_MonologueConsentButtonWidthPx = 240f;
-        const float k_MonologueConsentButtonHeightPx = 84f;
-        const float k_MonologueConsentButtonOffsetXPx = 140f;
-        const float k_MonologueConsentButtonAnchorY = 0.22f;
+        // 同意パネル内のボタン配置（Content 700x340px 内）
+        const float k_ConsentPromptButtonWidthPx = 240f;
+        const float k_ConsentPromptButtonHeightPx = 84f;
+        const float k_ConsentPromptButtonOffsetXPx = 140f;
+        const float k_ConsentPromptButtonAnchorY = 0.22f;
 
-        const string k_MonologueStartLabel = "独り言を記録";
+        const string k_MonologueStartLabel = "記録を始める";
+        const string k_MonologueResumeLabel = "記録を再開する";
         const string k_MonologueStopLabel = "記録を止める";
         const string k_MonologueRecordingText = "記録中";
         const string k_MonologueConnectingText = "接続中…";
@@ -169,10 +166,10 @@ namespace KomariAR
         const string k_MonologueMicUnavailableText = "マイクを使えません";
         const string k_MonologueStoppedWithCodeFormat = "記録を止めました（{0}）";
         const float k_MonologueStopErrorDisplaySeconds = 5f;
-        const string k_MonologueConsentMessage =
-            "独り言を記録して、このPCで文字にします。止めるまで続きます。\n周りの人にも伝えてください。";
-        const string k_MonologueConsentConfirmLabel = "記録する";
-        const string k_MonologueConsentCancelLabel = "やめる";
+        const string k_ConsentPromptMessage =
+            "マイクを使い、話した声をこのPCへ送って文字にします（独り言の記録と相談）。\n周りの人の声も入ることがあります。";
+        const string k_ConsentPromptAcceptLabel = "同意する";
+        const string k_ConsentPromptDeclineLabel = "同意しない";
 
         static readonly Color k_DebugAreaBackgroundColor = new Color(0.05f, 0.07f, 0.11f, 0.92f);
         static readonly Color k_DebugTextColor = new Color(0.84f, 0.90f, 0.98f, 1f);
@@ -187,13 +184,13 @@ namespace KomariAR
         static readonly Color k_MonologueStopHighlighted = new Color(0.82f, 0.30f, 0.32f, 1f);
         static readonly Color k_MonologueStopPressed = new Color(0.50f, 0.14f, 0.16f, 1f);
 
-        static readonly Color k_MonologueConsentBgColor = new Color(0.10f, 0.12f, 0.17f, 0.98f);
-        static readonly Color k_MonologueConsentConfirmNormal = new Color(0.11f, 0.49f, 0.41f, 1f);
-        static readonly Color k_MonologueConsentConfirmHighlighted = new Color(0.16f, 0.62f, 0.52f, 1f);
-        static readonly Color k_MonologueConsentConfirmPressed = new Color(0.08f, 0.36f, 0.30f, 1f);
-        static readonly Color k_MonologueConsentCancelNormal = new Color(0.32f, 0.36f, 0.44f, 1f);
-        static readonly Color k_MonologueConsentCancelHighlighted = new Color(0.45f, 0.50f, 0.60f, 1f);
-        static readonly Color k_MonologueConsentCancelPressed = new Color(0.22f, 0.25f, 0.32f, 1f);
+        static readonly Color k_ConsentPromptBgColor = new Color(0.10f, 0.12f, 0.17f, 0.98f);
+        static readonly Color k_ConsentPromptAcceptNormal = new Color(0.11f, 0.49f, 0.41f, 1f);
+        static readonly Color k_ConsentPromptAcceptHighlighted = new Color(0.16f, 0.62f, 0.52f, 1f);
+        static readonly Color k_ConsentPromptAcceptPressed = new Color(0.08f, 0.36f, 0.30f, 1f);
+        static readonly Color k_ConsentPromptDeclineNormal = new Color(0.32f, 0.36f, 0.44f, 1f);
+        static readonly Color k_ConsentPromptDeclineHighlighted = new Color(0.45f, 0.50f, 0.60f, 1f);
+        static readonly Color k_ConsentPromptDeclinePressed = new Color(0.22f, 0.25f, 0.32f, 1f);
 
         static readonly Color k_RecordingDotColor = new Color(0.94f, 0.23f, 0.23f, 1f);
         static readonly Color k_RecordingTextColor = Color.white;
@@ -206,9 +203,9 @@ namespace KomariAR
         bool m_UserMovedWindow;
         bool m_DebugUiBuilt;
         bool m_MonologueUiBuilt;
-        bool m_MonologueConsentGranted;
-        bool m_IsMonologueConsentVisible;
-        bool m_AutoStartPromptShown;
+        bool m_HasConsent;
+        bool m_IsConsentPromptVisible;
+        bool m_StartupConsentPromptShown;
         bool m_HasStarted;
         bool m_HasHandledCurrentStopError;
         string m_MonologueStopErrorNoticeCode;
@@ -219,9 +216,9 @@ namespace KomariAR
         GameObject m_MonologueStatusArea;
         Image m_MonologueRecordingDot;
         TMP_Text m_MonologueStatusText;
-        GameObject m_MonologueConsentPanel;
-        Button m_MonologueConsentConfirmButton;
-        Button m_MonologueConsentCancelButton;
+        GameObject m_ConsentPromptPanel;
+        Button m_ConsentPromptAcceptButton;
+        Button m_ConsentPromptDeclineButton;
         Texture2D m_CircleTexture;
         Sprite m_CircleSprite;
 
@@ -230,9 +227,8 @@ namespace KomariAR
         public ConsultConsentGate consentGate => m_ConsentGate;
         public bool isBlockingVoiceInput => m_Arbiter != null && m_Arbiter.isBlockingVoiceInput;
         public bool enableDebugPanel => m_EnableDebugPanel;
-        public bool autoStartListening => m_AutoStartListening;
-        public bool isMonologueConsentVisible => m_IsMonologueConsentVisible;
-        public bool hasMonologueConsent => m_MonologueConsentGranted;
+        public bool isConsentPromptVisible => m_IsConsentPromptVisible;
+        public bool hasConsent => m_HasConsent;
 
         public void BindReferences(
             ConsultController controllerRef,
@@ -283,11 +279,6 @@ namespace KomariAR
         {
             m_EnableDebugPanel = enabled;
             ApplyDebugConfiguration();
-        }
-
-        public void SetAutoStartListening(bool autoStart)
-        {
-            m_AutoStartListening = autoStart;
         }
 
         /// <summary>撮影・プレビュー用に同意エリアの表示状態とチェック状態を明示反映する。</summary>
@@ -376,7 +367,7 @@ namespace KomariAR
                 m_Grab.selectEntered.RemoveListener(HandleWindowGrabbed);
 
             m_ConsentGate.canProceedChanged -= HandleCanProceedChanged;
-            SetMonologueConsentVisible(false);
+            SetConsentPromptVisible(false);
             ClearMonologueStopErrorNotice();
             m_HasHandledCurrentStopError = false;
             m_Arbiter?.ReleaseBlock();
@@ -398,10 +389,10 @@ namespace KomariAR
                 m_MonologueListener.StopListening();
             if (m_MonologueToggleButton != null)
                 m_MonologueToggleButton.onClick.RemoveListener(HandleMonologueToggleClicked);
-            if (m_MonologueConsentConfirmButton != null)
-                m_MonologueConsentConfirmButton.onClick.RemoveListener(HandleMonologueConsentConfirmed);
-            if (m_MonologueConsentCancelButton != null)
-                m_MonologueConsentCancelButton.onClick.RemoveListener(HandleMonologueConsentCancelled);
+            if (m_ConsentPromptAcceptButton != null)
+                m_ConsentPromptAcceptButton.onClick.RemoveListener(AcceptConsent);
+            if (m_ConsentPromptDeclineButton != null)
+                m_ConsentPromptDeclineButton.onClick.RemoveListener(DeclineConsent);
 
             m_Arbiter?.Dispose();
             m_Arbiter = null;
@@ -415,7 +406,7 @@ namespace KomariAR
         IEnumerator Start()
         {
             m_HasStarted = true;
-            TryPromptAutoStartMonologueConsent();
+            TryShowStartupConsentPrompt();
 
             if (!m_PlaceOnStart)
                 yield break;
@@ -538,16 +529,17 @@ namespace KomariAR
                    string.Equals(errorCode, ConsultErrorCodes.BadRequest, System.StringComparison.Ordinal);
         }
 
-        void TryPromptAutoStartMonologueConsent()
+        /// <summary>起動後に 1 回だけ、独り言の記録と相談をまとめた同意を聞く。</summary>
+        void TryShowStartupConsentPrompt()
         {
-            if (!m_AutoStartListening || m_AutoStartPromptShown || m_MonologueConsentGranted)
+            if (m_StartupConsentPromptShown || m_HasConsent)
                 return;
 
             if (m_Controller != null && m_Controller.CurrentState != ConsultState.Idle)
                 return;
 
-            m_AutoStartPromptShown = true;
-            SetMonologueConsentVisible(true);
+            m_StartupConsentPromptShown = true;
+            SetConsentPromptVisible(true);
             RefreshMonologueUi();
         }
 
@@ -556,47 +548,70 @@ namespace KomariAR
             if (m_MonologueListener == null)
                 return;
 
-            if (m_MonologueListener.IsUserRecordingEnabled)
+            if (!m_HasConsent)
             {
-                m_MonologueListener.StopListening();
+                SetConsentPromptVisible(true);
                 RefreshMonologueUi();
                 return;
             }
 
-            if (!m_MonologueConsentGranted)
+            if (m_MonologueListener.IsUserRecordingEnabled)
             {
-                SetMonologueConsentVisible(true);
-                return;
+                m_MonologueListener.StopListening();
+                Debug.Log("[KomariAR] 独り言の記録を止めました");
+            }
+            else
+            {
+                m_MonologueListener.StartListening();
+                Debug.Log("[KomariAR] 独り言の記録を再開しました");
             }
 
-            m_MonologueListener.StartListening();
             RefreshMonologueUi();
         }
 
-        void HandleMonologueConsentConfirmed()
+        /// <summary>
+        /// 同意パネルの「同意する」。相談の 2 項目と独り言の同意をまとめて満たし、独り言の記録を始める。
+        /// 相談の同意待ちから来た場合は、状態機械がそのまま相談を始める。
+        /// </summary>
+        public void AcceptConsent()
         {
-            m_MonologueConsentGranted = true;
-            SetMonologueConsentVisible(false);
+            m_HasConsent = true;
+            SetConsentPromptVisible(false);
+
+            m_ConsentGate.SetMicConsent(true);
+            m_ConsentGate.SetSendToPcConsent(true);
             if (m_MonologueListener != null)
             {
                 m_MonologueListener.GrantConsent();
                 m_MonologueListener.StartListening();
             }
 
+            Debug.Log("[KomariAR] 同意を受けました。独り言の記録を始めます");
+
+            // 相談の同意待ちから来た場合はここで相談が始まる。独り言は相談の間だけ調停で一時停止され、閉じると再開する。
+            if (m_Controller != null)
+                m_Controller.GrantConsent(mic: true, sendToPc: true);
+
             RefreshMonologueUi();
         }
 
-        void HandleMonologueConsentCancelled()
+        /// <summary>同意パネルの「同意しない」。記録も相談もせず、相談の同意待ちなら待機へ戻す。</summary>
+        public void DeclineConsent()
         {
-            SetMonologueConsentVisible(false);
+            SetConsentPromptVisible(false);
+            Debug.Log("[KomariAR] 同意されませんでした。記録と相談をしません");
+
+            if (m_Controller != null && m_Controller.CurrentState == ConsultState.WaitingConsent)
+                m_Controller.CloseConsult();
+
             RefreshMonologueUi();
         }
 
-        void SetMonologueConsentVisible(bool visible)
+        void SetConsentPromptVisible(bool visible)
         {
-            m_IsMonologueConsentVisible = visible;
-            if (m_MonologueConsentPanel != null)
-                m_MonologueConsentPanel.SetActive(visible);
+            m_IsConsentPromptVisible = visible;
+            if (m_ConsentPromptPanel != null)
+                m_ConsentPromptPanel.SetActive(visible);
         }
 
         Transform ResolveHead()
@@ -620,16 +635,19 @@ namespace KomariAR
         {
             m_Arbiter?.HandleConsultStateChanged(state);
 
-            if (state != ConsultState.Idle && m_IsMonologueConsentVisible)
-                SetMonologueConsentVisible(false);
+            // 相談の同意待ちでは、パッケージの 2 項目の欄ではなく共通の同意パネルを出す。
+            var needsConsentPrompt = state == ConsultState.WaitingConsent && !m_HasConsent;
+            if (needsConsentPrompt)
+                SetConsentPromptVisible(true);
+            else if (state != ConsultState.Idle && m_IsConsentPromptVisible)
+                SetConsentPromptVisible(false);
 
-            var showConsent = state == ConsultState.WaitingConsent;
             if (state == ConsultState.Idle && m_Controller != null && !m_Controller.HasFullConsent)
                 ResetConsentUi();
 
-            RefreshConsentUi(showConsent);
+            RefreshConsentUi(false);
             if (m_HasStarted && state == ConsultState.Idle)
-                TryPromptAutoStartMonologueConsent();
+                TryShowStartupConsentPrompt();
             RefreshMonologueUi();
         }
 
@@ -929,10 +947,10 @@ namespace KomariAR
             var contentParent = idleArea.parent as RectTransform;
             if (contentParent != null)
             {
-                (m_MonologueConsentPanel, m_MonologueConsentConfirmButton, m_MonologueConsentCancelButton) =
-                    CreateMonologueConsentPanel(contentParent, roundedSprite, font, uiLayer);
-                m_MonologueConsentConfirmButton.onClick.AddListener(HandleMonologueConsentConfirmed);
-                m_MonologueConsentCancelButton.onClick.AddListener(HandleMonologueConsentCancelled);
+                (m_ConsentPromptPanel, m_ConsentPromptAcceptButton, m_ConsentPromptDeclineButton) =
+                    CreateConsentPromptPanel(contentParent, roundedSprite, font, uiLayer);
+                m_ConsentPromptAcceptButton.onClick.AddListener(AcceptConsent);
+                m_ConsentPromptDeclineButton.onClick.AddListener(DeclineConsent);
             }
 
             m_MonologueUiBuilt = true;
@@ -1065,13 +1083,13 @@ namespace KomariAR
             return (statusGo, dotImage, statusText);
         }
 
-        static (GameObject panel, Button confirmButton, Button cancelButton) CreateMonologueConsentPanel(
+        static (GameObject panel, Button acceptButton, Button declineButton) CreateConsentPromptPanel(
             RectTransform contentParent,
             Sprite roundedSprite,
             TMP_FontAsset font,
             int uiLayer)
         {
-            var panelGo = new GameObject("MonologueConsentPanel", typeof(RectTransform));
+            var panelGo = new GameObject("ConsentPromptPanel", typeof(RectTransform));
             panelGo.layer = uiLayer;
             panelGo.transform.SetParent(contentParent, false);
             panelGo.transform.SetAsLastSibling();
@@ -1086,7 +1104,7 @@ namespace KomariAR
             var backgroundImage = panelGo.AddComponent<Image>();
             backgroundImage.sprite = roundedSprite;
             backgroundImage.type = roundedSprite != null ? Image.Type.Sliced : Image.Type.Simple;
-            backgroundImage.color = k_MonologueConsentBgColor;
+            backgroundImage.color = k_ConsentPromptBgColor;
             backgroundImage.raycastTarget = true;
 
             var messageGo = new GameObject("Message", typeof(RectTransform));
@@ -1100,7 +1118,7 @@ namespace KomariAR
             messageRect.offsetMax = new Vector2(-20f, -8f);
 
             var messageText = messageGo.AddComponent<TextMeshProUGUI>();
-            messageText.text = k_MonologueConsentMessage;
+            messageText.text = k_ConsentPromptMessage;
             messageText.fontSize = 25f;
             messageText.enableAutoSizing = true;
             messageText.fontSizeMin = 18f;
@@ -1113,46 +1131,46 @@ namespace KomariAR
             if (font != null)
                 messageText.font = font;
 
-            var (cancelButton, _) = CreateStyledButton(
-                "MonologueConsentCancelButton",
+            var (declineButton, _) = CreateStyledButton(
+                "ConsentPromptDeclineButton",
                 panelRect,
                 roundedSprite,
-                k_MonologueConsentCancelLabel,
+                k_ConsentPromptDeclineLabel,
                 fontSize: 26f,
                 minFontSize: 20f,
-                k_MonologueConsentCancelNormal,
-                k_MonologueConsentCancelHighlighted,
-                k_MonologueConsentCancelPressed,
+                k_ConsentPromptDeclineNormal,
+                k_ConsentPromptDeclineHighlighted,
+                k_ConsentPromptDeclinePressed,
                 font,
                 uiLayer);
-            var cancelRect = (RectTransform)cancelButton.transform;
-            cancelRect.anchorMin = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
-            cancelRect.anchorMax = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
-            cancelRect.pivot = new Vector2(0.5f, 0.5f);
-            cancelRect.sizeDelta = new Vector2(k_MonologueConsentButtonWidthPx, k_MonologueConsentButtonHeightPx);
-            cancelRect.anchoredPosition = new Vector2(-k_MonologueConsentButtonOffsetXPx, 0f);
+            var declineRect = (RectTransform)declineButton.transform;
+            declineRect.anchorMin = new Vector2(0.5f, k_ConsentPromptButtonAnchorY);
+            declineRect.anchorMax = new Vector2(0.5f, k_ConsentPromptButtonAnchorY);
+            declineRect.pivot = new Vector2(0.5f, 0.5f);
+            declineRect.sizeDelta = new Vector2(k_ConsentPromptButtonWidthPx, k_ConsentPromptButtonHeightPx);
+            declineRect.anchoredPosition = new Vector2(-k_ConsentPromptButtonOffsetXPx, 0f);
 
-            var (confirmButton, _) = CreateStyledButton(
-                "MonologueConsentConfirmButton",
+            var (acceptButton, _) = CreateStyledButton(
+                "ConsentPromptAcceptButton",
                 panelRect,
                 roundedSprite,
-                k_MonologueConsentConfirmLabel,
+                k_ConsentPromptAcceptLabel,
                 fontSize: 26f,
                 minFontSize: 20f,
-                k_MonologueConsentConfirmNormal,
-                k_MonologueConsentConfirmHighlighted,
-                k_MonologueConsentConfirmPressed,
+                k_ConsentPromptAcceptNormal,
+                k_ConsentPromptAcceptHighlighted,
+                k_ConsentPromptAcceptPressed,
                 font,
                 uiLayer);
-            var confirmRect = (RectTransform)confirmButton.transform;
-            confirmRect.anchorMin = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
-            confirmRect.anchorMax = new Vector2(0.5f, k_MonologueConsentButtonAnchorY);
-            confirmRect.pivot = new Vector2(0.5f, 0.5f);
-            confirmRect.sizeDelta = new Vector2(k_MonologueConsentButtonWidthPx, k_MonologueConsentButtonHeightPx);
-            confirmRect.anchoredPosition = new Vector2(k_MonologueConsentButtonOffsetXPx, 0f);
+            var acceptRect = (RectTransform)acceptButton.transform;
+            acceptRect.anchorMin = new Vector2(0.5f, k_ConsentPromptButtonAnchorY);
+            acceptRect.anchorMax = new Vector2(0.5f, k_ConsentPromptButtonAnchorY);
+            acceptRect.pivot = new Vector2(0.5f, 0.5f);
+            acceptRect.sizeDelta = new Vector2(k_ConsentPromptButtonWidthPx, k_ConsentPromptButtonHeightPx);
+            acceptRect.anchoredPosition = new Vector2(k_ConsentPromptButtonOffsetXPx, 0f);
 
             panelGo.SetActive(false);
-            return (panelGo, confirmButton, cancelButton);
+            return (panelGo, acceptButton, declineButton);
         }
 
         static (Button button, TMP_Text label) CreateStyledButton(
@@ -1247,18 +1265,24 @@ namespace KomariAR
             if (m_MonologueToggleButton == null)
                 return;
 
-            // 常時記録設定が true でまだ初回同意が済んでいない間は開始ボタンを出さず、同意確認に集中させる。
-            var hideBeforeInitialAutoStartConsent = m_AutoStartListening && !m_MonologueConsentGranted && m_IsMonologueConsentVisible;
-            m_MonologueToggleButton.gameObject.SetActive(!hideBeforeInitialAutoStartConsent);
+            // 同意パネルを出している間は切り替えボタンを隠し、同意の判断に集中させる。
+            m_MonologueToggleButton.gameObject.SetActive(!m_IsConsentPromptVisible);
 
             var isRecordingActive = snapshot.IsUserRecordingEnabled;
             if (m_MonologueToggleLabel != null)
-                m_MonologueToggleLabel.text = isRecordingActive ? k_MonologueStopLabel : k_MonologueStartLabel;
+                m_MonologueToggleLabel.text = ResolveMonologueToggleLabel(isRecordingActive);
 
             if (isRecordingActive)
                 ApplyButtonColors(m_MonologueToggleButton, k_MonologueStopNormal, k_MonologueStopHighlighted, k_MonologueStopPressed);
             else
                 ApplyButtonColors(m_MonologueToggleButton, k_MonologueStartNormal, k_MonologueStartHighlighted, k_MonologueStartPressed);
+        }
+
+        string ResolveMonologueToggleLabel(bool isRecordingActive)
+        {
+            if (isRecordingActive)
+                return k_MonologueStopLabel;
+            return m_HasConsent ? k_MonologueResumeLabel : k_MonologueStartLabel;
         }
 
         void UpdateMonologueStatusIndicator(MonologueListenSnapshot snapshot)
@@ -1419,14 +1443,8 @@ namespace KomariAR
 
             if (m_Controller.CurrentState == ConsultState.WaitingConsent)
             {
-                if (GUILayout.Button("Grant Both Consents"))
-                {
-                    if (m_MicConsentToggle != null)
-                        m_MicConsentToggle.isOn = true;
-                    if (m_SendToPcConsentToggle != null)
-                        m_SendToPcConsentToggle.isOn = true;
-                    m_Controller.GrantConsent(mic: true, sendToPc: true);
-                }
+                if (GUILayout.Button("Accept Consent"))
+                    AcceptConsent();
             }
 
             GUILayout.EndArea();
