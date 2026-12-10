@@ -467,7 +467,7 @@ namespace KomariAR.EditorTools
             var rounded = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd");
             var shell = CreateWindowShell("ConsultWindow", ConsultWindowFactory.WindowWidth, ConsultWindowFactory.WindowHeight, rounded);
             var consultWindow = ConsultWindowFactory.BuildAndPlace(shell.root, shell.body, shell.window, rounded, cam, voice);
-            BuildCheekRest(consultWindow, cam);
+            BuildCheekRest(consultWindow, cam, voice);
         }
 
         /// <summary>手元だけ現実が見える窓をシーンに作る(机の上のキーボードとマウス用)。</summary>

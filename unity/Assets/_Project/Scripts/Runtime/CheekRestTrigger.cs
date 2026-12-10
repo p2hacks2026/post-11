@@ -31,6 +31,9 @@ namespace KomariAR
         [Tooltip("手の関節の基準。空なら XR Origin の Camera Offset")]
         [SerializeField] Transform m_TrackingSpace;
 
+        [Tooltip("音声入力（ブラウザのマイク）。聞き取りの途中は相談を開かない。空なら探す")]
+        [SerializeField] VoiceInput m_VoiceInput;
+
         [Tooltip("判定に使う値。実行中に変えるとすぐ効く。シーンを作り直すとコードの初期値（CheekRestSettings）に戻るので、決まった値はコードに書く")]
         [SerializeField] CheekRestSettings m_Settings = new CheekRestSettings();
 
@@ -209,14 +212,16 @@ namespace KomariAR
                 outcome = "test";
             else if (controller == null)
                 outcome = "no_controller";
-            else if (m_Gate.CanOpen(now, isIdle, consent))
+            else if (!m_Gate.CanOpen(now, isIdle, consent))
+                outcome = !isIdle ? "not_idle" : !consent ? "no_consent" : "cooldown";
+            else if (IsVoiceInputListening())
+                outcome = "voice_busy";
+            else
             {
                 BringConsultWindowIntoView();
                 controller.OpenConsult();
                 outcome = "opened";
             }
-            else
-                outcome = !isIdle ? "not_idle" : !consent ? "no_consent" : "cooldown";
 
             m_ReactionCount++;
             m_LastFired = hand;
@@ -244,6 +249,17 @@ namespace KomariAR
             if (m_Head == null && Camera.main != null)
                 m_Head = Camera.main.transform;
             return m_Head;
+        }
+
+        /// <summary>
+        /// ブラウザの音声入力が聞き取りの途中か。相談を開くとマイクを取り上げるので、話している途中の言葉が消え、
+        /// 続きが相談の質問になってしまう。そのあいだは開かない。
+        /// </summary>
+        bool IsVoiceInputListening()
+        {
+            if (m_VoiceInput == null)
+                m_VoiceInput = FindAnyObjectByType<VoiceInput>();
+            return m_VoiceInput != null && m_VoiceInput.state == VoiceInput.State.Listening;
         }
 
         /// <summary>
@@ -495,6 +511,7 @@ namespace KomariAR
                 case "not_idle": return "相談中なので開かない";
                 case "no_consent": return "同意がないので開かない";
                 case "cooldown": return "閉じた直後なので開かない";
+                case "voice_busy": return "音声入力中なので開かない";
                 case "no_controller": return "相談の窓が見つからない";
                 default: return outcome;
             }

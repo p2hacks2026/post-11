@@ -19,7 +19,7 @@ namespace KomariAR.EditorTools
         const bool k_CheekRestDebug = true;
 
         /// <summary>頬杖の判定（CheekRestTrigger）と、そのデバッグ用の窓をシーンに作る。</summary>
-        static void BuildCheekRest(GameObject consultWindow, Camera cam)
+        static void BuildCheekRest(GameObject consultWindow, Camera cam, VoiceInput voice)
         {
             var font = ConsultFontUtility.EnsureNotoSansJpFontAsset();
             if (font == null)
@@ -82,6 +82,7 @@ namespace KomariAR.EditorTools
             so.FindProperty("m_ConsultWindow").objectReferenceValue =
                 consultWindow != null ? consultWindow.GetComponent<ConsultWindowBridge>() : null;
             so.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
+            so.FindProperty("m_VoiceInput").objectReferenceValue = voice;
             so.FindProperty("m_DebugWindow").objectReferenceValue = shell.root;
             so.FindProperty("m_StatusLabel").objectReferenceValue = status;
             so.FindProperty("m_ReactionLabel").objectReferenceValue = reaction;
