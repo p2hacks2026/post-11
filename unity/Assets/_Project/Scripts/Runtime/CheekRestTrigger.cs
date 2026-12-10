@@ -186,11 +186,12 @@ namespace KomariAR
             var controller = m_ConsultWindow != null ? m_ConsultWindow.controller : null;
             bool isIdle = controller == null || controller.CurrentState == ConsultState.Idle;
             bool consent = controller != null && controller.HasFullConsent;
+            // 反応で相談を開くと状態が変わるので、判定したときの状態を先に残す。
+            frame.ConsultState = controller != null ? controller.CurrentState.ToString() : "None";
             m_Gate.Observe(now, isIdle);
 
             frame.Fired = fired;
             frame.Outcome = fired != CheekRestHand.None ? React(now, fired, controller, isIdle, consent) : string.Empty;
-            frame.ConsultState = controller != null ? controller.CurrentState.ToString() : "None";
             frame.Consent = consent;
             frame.CooldownRemaining = m_Gate.CooldownRemaining(now);
 
