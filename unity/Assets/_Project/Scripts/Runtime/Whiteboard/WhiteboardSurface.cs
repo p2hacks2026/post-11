@@ -36,14 +36,10 @@ namespace KomariAR.Whiteboard
         [SerializeField, Range(0.002f, 0.015f)] float m_StrokeWidth = 0.0045f;
         [Tooltip("線を間引く最小点間隔 [m]（物理距離 4 mm）")]
         [SerializeField, Range(0.001f, 0.02f)] float m_MinPointSpacing = 0.004f;
-        [Tooltip("ペン先が板の表の面から描ける手前側の最大距離 [m]（既定 1.0 cm）")]
+        [Tooltip("ペン先が板の表の面から描ける手前側の最大距離 [m]（既定 1.0 cm）。奥へはペンの中ほどまでめり込んでも描ける")]
         [SerializeField, Range(0.003f, 0.03f)] float m_DrawFrontDistance = 0.010f;
-        [Tooltip("ペン先が板を少し突き抜けても描き続けられる奥側の許容距離 [m]（既定 1.5 cm）")]
-        [SerializeField, Range(0.003f, 0.04f)] float m_DrawBackTolerance = 0.015f;
-        [Tooltip("消しゴムが板の表の面から消せる手前側の最大距離 [m]（既定 1.5 cm）")]
+        [Tooltip("消しゴムが板の表の面から消せる手前側の最大距離 [m]（既定 1.5 cm）。奥へはペンの中ほどまでめり込んでも消せる")]
         [SerializeField, Range(0.005f, 0.04f)] float m_EraseFrontDistance = 0.015f;
-        [Tooltip("消しゴムが板を少し突き抜けても消せる奥側の許容距離 [m]（既定 2.0 cm）")]
-        [SerializeField, Range(0.005f, 0.04f)] float m_EraseBackTolerance = 0.020f;
         [Tooltip("PICO での負荷を抑える最大同時ストローク数")]
         [SerializeField, Min(32)] int m_MaxStrokes = 256;
 
@@ -142,47 +138,53 @@ namespace KomariAR.Whiteboard
                 return;
             if (!m_OwnedPens.Contains(pen))
                 m_OwnedPens.Add(pen);
+            pen.FollowBoard(this);
         }
 
         /// <summary>
-        /// ワールド座標が描画範囲内（表の面から 1 cm 以内、板の範囲内）かを判定する。
+        /// ペン先で描ける位置かを判定する。ペン先が表の面から 1 cm 以内の手前にあるか、
+        /// ペンの中ほどまでの間で板にめり込んでいて、その点が板の範囲内なら描く点を返す。
+        /// signedDistance は表の面からペン先までの距離（めり込むと負）。
         /// </summary>
         public bool TryProjectForDraw(
-            Vector3 worldPoint,
+            Vector3 tipWorld,
+            Vector3 penMiddleWorld,
             out Vector2 localXY,
             out Vector3 surfaceWorldPoint,
-            out float absPlaneDistance)
+            out float signedDistance)
         {
-            return TryProjectToSurface(
-                worldPoint,
+            return TryProjectPenEnd(
+                tipWorld,
+                penMiddleWorld,
                 m_DrawFrontDistance,
-                m_DrawBackTolerance,
                 extraEdgeMarginLocal: -k_BoardInnerMarginMeters,
                 out localXY,
                 out surfaceWorldPoint,
-                out absPlaneDistance);
+                out signedDistance);
         }
 
         /// <summary>
-        /// ワールド座標が消しゴム範囲内（表の面から 1.5 cm 以内、板の範囲＋消しゴム半径内）かを判定する。
+        /// 消しゴムで消せる位置かを判定する（表の面から 1.5 cm 以内の手前か、ペンの中ほどまでのめり込み。
+        /// 板の範囲＋消しゴム半径内）。
         /// </summary>
         public bool TryProjectForErase(
-            Vector3 worldPoint,
+            Vector3 eraserWorld,
+            Vector3 penMiddleWorld,
             float eraseRadiusWorld,
             out Vector2 localXY,
             out Vector3 surfaceWorldPoint,
-            out float absPlaneDistance)
+            out float signedDistance)
         {
             var scale = GetSurfaceScale();
             var radiusLocal = eraseRadiusWorld / scale;
-            return TryProjectToSurface(
-                worldPoint,
+            return TryProjectPenEnd(
+                eraserWorld,
+                penMiddleWorld,
                 m_EraseFrontDistance,
-                m_EraseBackTolerance,
                 extraEdgeMarginLocal: radiusLocal,
                 out localXY,
                 out surfaceWorldPoint,
-                out absPlaneDistance);
+                out signedDistance);
         }
 
         /// <summary>新しい線を開始する。</summary>
@@ -325,26 +327,38 @@ namespace KomariAR.Whiteboard
                 Debug.Log($"[KomariAR] Whiteboard 付属ペン消去: board={gameObject.name} pens={destroyedCount}");
         }
 
-        bool TryProjectToSurface(
-            Vector3 worldPoint,
+        // ペンの端（ペン先か消しゴム）が板に触れている点を求める。
+        // 端が表の手前 frontDistanceMeters 以内なら端を板へ投影した点、
+        // 端がめり込んでいても中ほどが表の手前に残っていれば、ペンの軸が表の面を通る点を使う。
+        bool TryProjectPenEnd(
+            Vector3 endWorld,
+            Vector3 penMiddleWorld,
             float frontDistanceMeters,
-            float backToleranceMeters,
             float extraEdgeMarginLocal,
             out Vector2 localXY,
             out Vector3 surfaceWorldPoint,
-            out float absPlaneDistance)
+            out float signedDistance)
         {
             localXY = default;
             surfaceWorldPoint = default;
-            absPlaneDistance = float.PositiveInfinity;
+            signedDistance = float.PositiveInfinity;
 
             var root = surfaceRoot;
             var frontNormal = -root.forward;
-            var signedFrontDist = Vector3.Dot(worldPoint - root.position, frontNormal);
-            if (signedFrontDist > frontDistanceMeters || signedFrontDist < -backToleranceMeters)
+            var endDist = Vector3.Dot(endWorld - root.position, frontNormal);
+            var middleDist = Vector3.Dot(penMiddleWorld - root.position, frontNormal);
+            // 中ほどより深くめり込んだとき、裏から当てたとき、表から離れすぎているときは触れていない。
+            if (endDist > frontDistanceMeters || middleDist < 0f)
                 return false;
 
-            var local = root.InverseTransformPoint(worldPoint);
+            var contactWorld = endWorld;
+            if (endDist < 0f)
+            {
+                var t = middleDist / (middleDist - endDist);
+                contactWorld = Vector3.Lerp(penMiddleWorld, endWorld, t);
+            }
+
+            var local = root.InverseTransformPoint(contactWorld);
             var halfW = m_SurfaceWidth * 0.5f + extraEdgeMarginLocal;
             var halfH = m_SurfaceHeight * 0.5f + extraEdgeMarginLocal;
             if (Mathf.Abs(local.x) > halfW || Mathf.Abs(local.y) > halfH)
@@ -356,7 +370,7 @@ namespace KomariAR.Whiteboard
                 Mathf.Clamp(local.x, -clampedHalfW, clampedHalfW),
                 Mathf.Clamp(local.y, -clampedHalfH, clampedHalfH));
             surfaceWorldPoint = root.TransformPoint(new Vector3(localXY.x, localXY.y, k_BaseStrokeLocalZ - 0.001f));
-            absPlaneDistance = Mathf.Abs(signedFrontDist);
+            signedDistance = endDist;
             return true;
         }
 

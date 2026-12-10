@@ -8,6 +8,7 @@ namespace KomariAR.Whiteboard
     /// ホワイトボード用のペン 1 本を表すコンポーネント。
     /// 掴む・投げる・割れるの対象にはしない（XRGrabInteractable を持たず、重力も使わない）。
     /// 手に持たれている間、ペン先で線を書き、後ろの消しゴムで線を消す。
+    /// 持たれていない間は、所属するボードからの位置と向きを保ち、ボードを動かすと一緒に動く。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class WhiteboardPen : MonoBehaviour
@@ -29,6 +30,9 @@ namespace KomariAR.Whiteboard
         [SerializeField, Range(0.01f, 0.05f)] float m_EraseRadiusMeters = 0.022f;
 
         InteractorHandedness m_HeldHand = InteractorHandedness.None;
+        WhiteboardSurface m_FollowedBoard;
+        Vector3 m_PositionInBoard;
+        Quaternion m_RotationInBoard = Quaternion.identity;
         WhiteboardSurface m_ActiveStrokeBoard;
         WhiteboardSurface.StrokeHandle m_ActiveStroke;
 
@@ -46,14 +50,49 @@ namespace KomariAR.Whiteboard
             if (!s_ActivePens.Contains(this))
                 s_ActivePens.Add(this);
             HideIndicators();
+            // XRI は描画の直前にも窓を動かすので、そのあとでボードに合わせ直す。
+            Application.onBeforeRender += FollowBoardPose;
         }
 
         void OnDisable()
         {
+            Application.onBeforeRender -= FollowBoardPose;
             s_ActivePens.Remove(this);
             EndActiveStroke();
             HideIndicators();
             m_HeldHand = InteractorHandedness.None;
+        }
+
+        void LateUpdate()
+        {
+            FollowBoardPose();
+        }
+
+        /// <summary>このボードについていく。今の位置と向きを、ボードから見た位置と向きとして覚える。</summary>
+        internal void FollowBoard(WhiteboardSurface board)
+        {
+            m_FollowedBoard = board;
+            RememberPoseInBoard();
+        }
+
+        // ボードの大きさが変わっても同じ場所に来るよう、位置はボードの拡大率込みで覚える（ペン自体の大きさは変えない）。
+        void RememberPoseInBoard()
+        {
+            if (m_FollowedBoard == null)
+                return;
+
+            var board = m_FollowedBoard.transform;
+            m_PositionInBoard = board.InverseTransformPoint(transform.position);
+            m_RotationInBoard = Quaternion.Inverse(board.rotation) * transform.rotation;
+        }
+
+        void FollowBoardPose()
+        {
+            if (isHeld || m_FollowedBoard == null)
+                return;
+
+            var board = m_FollowedBoard.transform;
+            transform.SetPositionAndRotation(board.TransformPoint(m_PositionInBoard), board.rotation * m_RotationInBoard);
         }
 
         /// <summary>ペンの色と見た目のマテリアルを設定する（WhiteboardSpawner から生成時に呼ぶ）。</summary>
@@ -86,12 +125,13 @@ namespace KomariAR.Whiteboard
             HideIndicators();
         }
 
-        /// <summary>手から離されたことを記録し、描いていた線を終えてその場に浮かべる。</summary>
+        /// <summary>手から離されたことを記録し、描いていた線を終えてその場に浮かべる（以後はボードについていく）。</summary>
         internal void EndHold()
         {
             m_HeldHand = InteractorHandedness.None;
             EndActiveStroke();
             HideIndicators();
+            RememberPoseInBoard();
         }
 
         /// <summary>所属ボードが閉じる・割れるときにペンを安全に破棄する。</summary>
@@ -116,6 +156,8 @@ namespace KomariAR.Whiteboard
 
             var tipPos = tipWorldPosition;
             var eraserPos = eraserWorldPosition;
+            // 空間でペン先だけを板に当てるのは難しいので、ペンの中ほどまでめり込んでも書ける・消せるようにする。
+            var middlePos = (tipPos + eraserPos) * 0.5f;
 
             WhiteboardSurface bestDrawBoard = null;
             Vector2 drawLocalXY = default;
@@ -133,7 +175,7 @@ namespace KomariAR.Whiteboard
                 if (board == null || !board.isActiveAndEnabled)
                     continue;
 
-                if (board.TryProjectForDraw(tipPos, out var candidateDrawXY, out var candidateDrawWorld, out var drawDist) &&
+                if (board.TryProjectForDraw(tipPos, middlePos, out var candidateDrawXY, out var candidateDrawWorld, out var drawDist) &&
                     drawDist < bestDrawDist)
                 {
                     bestDrawDist = drawDist;
@@ -142,7 +184,7 @@ namespace KomariAR.Whiteboard
                     drawSurfacePos = candidateDrawWorld;
                 }
 
-                if (board.TryProjectForErase(eraserPos, m_EraseRadiusMeters, out var candidateEraseXY, out var candidateEraseWorld, out var eraseDist) &&
+                if (board.TryProjectForErase(eraserPos, middlePos, m_EraseRadiusMeters, out var candidateEraseXY, out var candidateEraseWorld, out var eraseDist) &&
                     eraseDist < bestEraseDist)
                 {
                     bestEraseDist = eraseDist;
@@ -152,7 +194,7 @@ namespace KomariAR.Whiteboard
                 }
             }
 
-            // ペンを寝かせて両端が同時に板へ近づいた場合は、より板に近い端を優先する。
+            // ペンを寝かせて両端が同時に板へ近づいた場合は、より板に近い（めり込んでいる）端を優先する。
             var doErase = bestEraseBoard != null && (bestDrawBoard == null || bestEraseDist < bestDrawDist);
             var doDraw = bestDrawBoard != null && !doErase;
 
