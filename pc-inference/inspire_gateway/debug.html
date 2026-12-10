@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>相談デバッグ</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --background: #171a19;
+    --surface: #232826;
+    --text: #fcfaf2;
+    --muted: #c6cec7;
+    --line: #58645e;
+    --accent: #b9ef9a;
+    --fallback: #ffca84;
+    font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { max-width: 70rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); background: var(--background); color: var(--text); }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; border-bottom: 2px solid var(--accent); }
+  h1 { font-size: clamp(1.9rem, 5vw, 3rem); margin: 0 0 .65rem; }
+  button, summary { cursor: pointer; }
+  button { font: inherit; font-weight: bold; color: var(--text); background: var(--surface); border: 1px solid var(--line); padding: .6rem 1.1rem; white-space: nowrap; }
+  button:hover, summary:hover { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  #fixed { margin-block: 1rem; }
+  #status, .timings { color: var(--muted); font-size: 1rem; }
+  h2 { margin: 1.8rem 0 .8rem; padding: .5rem 0; border-bottom: 1px solid var(--line); font-size: 1.15rem; }
+  article { margin: 0 0 1rem; padding: clamp(.9rem, 3vw, 1.5rem); background: var(--surface); border-left: 3px solid var(--line); }
+  h3 { margin: 0 0 1.2rem; color: var(--muted); font-size: 1.15rem; }
+  h4, summary { margin: 0 0 .35rem; color: var(--accent); font-size: 1.1rem; font-weight: bold; }
+  article details { margin-bottom: 1rem; }
+  .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: clamp(1.25rem, 2.6vw, 1.65rem); line-height: 1.5; margin: 0 0 1rem; }
+  .role { color: var(--muted); display: block; font: 1rem Consolas, monospace; }
+  .fallback { color: var(--fallback); }
+  .timings { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; padding-top: .85rem; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+</style>
+<header>
+  <h1>相談デバッグ</h1>
+  <a href="/context" style="color: var(--accent)">作業コンテキスト</a>
+  <button type="button" id="clear">消去</button>
+</header>
+<details id="fixed">
+  <summary>固定の指示と手本</summary>
+  <div id="fixed-messages"></div>
+</details>
+<p id="status" role="status">読み込み中</p>
+<main id="turns"></main>
+<script>
+  const list = document.querySelector('#turns');
+  const status = document.querySelector('#status');
+  const clearButton = document.querySelector('#clear');
+  const turns = new Map();
+  let cursor = 0;
+  let cleared = 0;
+  let clearing = false;
+  let pollRequest;
+  let fixedCount = 0;
+
+  function append(parent, tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    parent.append(node);
+    return node;
+  }
+
+  function showMessages(parent, messages) {
+    for (const message of messages) {
+      append(parent, 'span', message.role, 'role');
+      append(parent, 'p', message.content, 'body');
+    }
+  }
+
+  function section(parent, name, value, className = '') {
+    append(parent, 'h4', name);
+    append(parent, 'p', value || '—', `body ${className}`);
+  }
+
+  function time(ms) {
+    return typeof ms === 'number' ? `${ms.toFixed(1)} ms` : '—';
+  }
+
+  function renderTurn(turn, inputOpen) {
+    const card = document.createElement('article');
+    card.dataset.number = turn.number;
+    const clock = new Date(turn.time).toLocaleTimeString('ja-JP');
+    append(card, 'h3', `${clock}　相談 ${turn.session_id.slice(0, 8)}　ターン ${turn.turn_id}`);
+    if (turn.transcript) {
+      const {text, intent, intent_source} = turn.transcript;
+      section(card, `認識 · ${intent} · ${intent_source}`, text);
+    }
+    const generation = turn.generation;
+    if (generation) {
+      const input = append(card, 'details');
+      input.open = inputOpen;
+      append(input, 'summary', '入力');
+      append(input, 'p', `固定の指示と手本 ${fixedCount} 件`);
+      showMessages(input, generation.input);
+      if (generation.verdict) {
+        section(card, `生の出力 · ${generation.finish_reason}`, generation.raw_output);
+        const fallback = generation.verdict === 'fallback';
+        section(card, '判定', fallback ? `定型文 · ${generation.reason}` : '採用', fallback ? 'fallback' : '');
+        section(card, '返事', generation.reply);
+      }
+    }
+    if (turn.errors.length) {
+      section(card, 'ジョブの失敗', turn.errors.map(error => error.code).join(' / '), 'fallback');
+    }
+    const timings = append(card, 'div', undefined, 'timings');
+    append(timings, 'span', `認識 ${time(turn.transcript?.asr_ms)}`);
+    append(timings, 'span', `終了判定 ${time(turn.transcript?.intent_ms)}`);
+    if (turn.transcript?.intent_cache_n != null) append(timings, 'span', `判定キャッシュ ${turn.transcript.intent_cache_n} トークン`);
+    if (turn.transcript?.intent_prompt_n != null) append(timings, 'span', `判定入力 ${turn.transcript.intent_prompt_n} トークン`);
+    append(timings, 'span', `生成 ${time(generation?.llm_ms)}`);
+    append(timings, 'span', `合計 ${time(turn.total_ms)}`);
+    if (generation?.prompt_ms != null) append(timings, 'span', `プロンプト ${time(generation.prompt_ms)}`);
+    if (generation?.cached_tokens != null) append(timings, 'span', `キャッシュ ${generation.cached_tokens} トークン`);
+    return card;
+  }
+
+  function applyUpdates(data) {
+    if (data.cursor < cursor) {
+      turns.clear();
+      list.replaceChildren();
+      cursor = 0;
+      cleared = 0;
+      return;
+    }
+    if (data.fixed_messages) {
+      fixedCount = data.fixed_message_count;
+      const fixed = document.querySelector('#fixed-messages');
+      fixed.replaceChildren();
+      showMessages(fixed, data.fixed_messages);
+    }
+    if (data.cleared > cleared) turns.clear();
+    const evicted = data.oldest !== null && [...turns.keys()].some(number => number < data.oldest);
+    if (data.turns.length || data.cleared > cleared || evicted) {
+      const oldCards = new Map([...list.querySelectorAll('article')].map(card => [Number(card.dataset.number), card]));
+      for (const number of turns.keys()) {
+        if (number < data.oldest) turns.delete(number);
+      }
+      for (const turn of data.turns) {
+        const inputOpen = oldCards.get(turn.number)?.querySelector('details')?.open ?? false;
+        turns.set(turn.number, {turn, card: renderTurn(turn, inputOpen)});
+      }
+      const groups = document.createDocumentFragment();
+      let session;
+      for (const {turn, card} of [...turns.values()].sort((a, b) => b.turn.number - a.turn.number)) {
+        if (turn.session_id !== session) {
+          session = turn.session_id;
+          append(groups, 'h2', `相談 ${session.slice(0, 8)}`);
+        }
+        groups.append(card);
+      }
+      list.replaceChildren(groups);
+    }
+    cursor = data.cursor;
+    cleared = data.cleared;
+    status.textContent = turns.size ? '' : '記録はありません';
+  }
+
+  async function poll() {
+    if (clearing || pollRequest) return;
+    const request = new AbortController();
+    pollRequest = request;
+    try {
+      const response = await fetch(`/debug/turns?after=${cursor}`, {signal: request.signal});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!request.signal.aborted) applyUpdates(data);
+    } catch {
+      if (!request.signal.aborted) status.textContent = '記録を取得できません。再接続しています。';
+    } finally {
+      pollRequest = undefined;
+    }
+  }
+
+  clearButton.addEventListener('click', async () => {
+    clearing = true;
+    clearButton.disabled = true;
+    pollRequest?.abort();
+    try {
+      const response = await fetch('/debug/clear', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
+      });
+      if (!response.ok) throw new Error();
+      const clearedCursor = (await response.json()).cursor;
+      applyUpdates({cursor: clearedCursor, cleared: clearedCursor, oldest: null, turns: []});
+    } catch {
+      status.textContent = '記録を消去できませんでした。';
+    } finally {
+      clearButton.disabled = false;
+      clearing = false;
+    }
+  });
+
+  poll();
+  setInterval(poll, 1000);
+</script>
+</html>

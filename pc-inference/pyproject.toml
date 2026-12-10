@@ -1,0 +1,17 @@
+[project]
+name = "inspire-pc-inference"
+version = "0.1.0"
+description = "Loopback inference gateway for the Inspire consultation protocol"
+requires-python = "==3.13.18"
+dependencies = [
+    "fastapi",
+    "httpx",
+    "numpy",
+    "pydantic",
+    "sherpa-onnx==2.0.3",
+    "uvicorn[standard]",
+    "websockets",
+]
+
+[dependency-groups]
+dev = ["pytest"]

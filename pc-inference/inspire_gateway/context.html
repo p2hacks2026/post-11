@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>作業コンテキスト</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --background: #171a19;
+    --surface: #232826;
+    --text: #fcfaf2;
+    --muted: #c6cec7;
+    --line: #58645e;
+    --accent: #b9ef9a;
+    font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { max-width: 70rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); background: var(--background); color: var(--text); }
+  header { border-bottom: 2px solid var(--accent); }
+  h1 { font-size: clamp(1.9rem, 5vw, 3rem); margin: 0 0 .65rem; }
+  h2 { margin: 1.8rem 0 .8rem; padding: .5rem 0; border-bottom: 1px solid var(--line); font-size: 1.15rem; }
+  .status { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; color: var(--muted); margin: 1rem 0; }
+  .status p { margin: 0; }
+  form, article { background: var(--surface); border-left: 3px solid var(--line); padding: clamp(.9rem, 3vw, 1.5rem); }
+  form { display: grid; gap: 1rem; }
+  .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem; }
+  label { display: grid; gap: .35rem; font-weight: bold; }
+  label span, time { font-size: .9rem; font-weight: normal; color: var(--muted); }
+  textarea { width: 100%; min-height: 4.25rem; resize: vertical; border: 1px solid var(--line); padding: .6rem; background: var(--background); color: var(--text); font: inherit; }
+  .actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+  button { font: inherit; font-weight: bold; color: var(--text); background: var(--surface); border: 1px solid var(--line); padding: .6rem 1.1rem; cursor: pointer; }
+  button[type="submit"] { background: var(--accent); color: var(--background); }
+  button:disabled { opacity: .65; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  article { margin-bottom: .75rem; }
+  article p { margin: .4rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #message { min-height: 1.5em; color: var(--muted); }
+</style>
+<header><h1>作業コンテキスト</h1></header>
+<div class="status">
+  <p id="listening">聞き取りの状態を読み込み中</p>
+  <p id="integration"></p>
+</div>
+<main>
+  <h2>作業メモ</h2>
+  <form id="editor">
+    <label>作業の目的<textarea name="purpose" maxlength="200" rows="2"></textarea></label>
+    <label>議論の内容<textarea name="discussion" maxlength="200" rows="2"></textarea></label>
+    <label>現在の論点<textarea name="current_issue" maxlength="200" rows="2"></textarea></label>
+    <div class="columns">
+      <label>既出のアイデア <span>1行に1件、最大8件、各60字</span><textarea name="ideas" rows="5"></textarea></label>
+      <label>未解決の課題 <span>1行に1件、最大8件、各60字</span><textarea name="open_issues" rows="5"></textarea></label>
+    </div>
+    <div class="actions">
+      <button type="submit">保存</button>
+      <button type="button" id="discard">編集をやめる</button>
+      <button type="button" id="integrate">今すぐ整理</button>
+      <button type="button" id="clear">消去</button>
+    </div>
+    <time id="updated"></time>
+  </form>
+  <p id="message" role="status"></p>
+  <div class="columns">
+    <section><h2 id="pending-title">未整理の発言</h2><div id="pending"></div></section>
+    <section><h2 id="processed-title">整理済みの発言</h2><div id="processed"></div></section>
+  </div>
+</main>
+<script>
+  const editor = document.querySelector('#editor');
+  const message = document.querySelector('#message');
+  const integrate = document.querySelector('#integrate');
+  const clear = document.querySelector('#clear');
+  const discard = document.querySelector('#discard');
+  const save = editor.querySelector('button[type=submit]');
+  const fields = ['purpose', 'discussion', 'current_issue', 'ideas', 'open_issues'];
+  const lists = new Set(['ideas', 'open_issues']);
+  const labels = {success: '成功', failed: '失敗', cancelled: '取り消し'};
+  const speakers = {monologue: '独り言', consult_user: '相談（本人）', consult_ai: '相談（AI）'};
+  let dirty = false;
+  let busy = false;
+  let revision = 0;
+  let editorRevision;
+  let state;
+
+  function localTime(value) {
+    return value ? new Date(value).toLocaleString('ja-JP') : '—';
+  }
+
+  function showEntries(id, entries) {
+    const container = document.querySelector(id);
+    const articles = entries.map(entry => {
+      const article = document.createElement('article');
+      const time = document.createElement('time');
+      time.dateTime = entry.time;
+      time.textContent = speakers[entry.source] + ' · ' + localTime(entry.time);
+      const body = document.createElement('p');
+      body.textContent = entry.text;
+      article.append(time, body);
+      return article;
+    });
+    if (articles.length) container.replaceChildren(...articles);
+    else container.textContent = '発言はありません';
+  }
+
+  function buttons() {
+    save.disabled = clear.disabled = busy || !state;
+    integrate.disabled = busy || !state || state.integrating;
+    discard.disabled = busy || !dirty;
+    for (const name of fields) editor.elements[name].readOnly = busy || !state;
+  }
+
+  function show(newState) {
+    state = newState;
+    const context = state.context;
+    document.querySelector('#listening').textContent =
+      (state.listening ? '聞き取り接続中' : '聞き取り未接続') + ' · 最後の聞き取り ' + localTime(state.last_heard_at);
+    const last = state.last_integration;
+    document.querySelector('#integration').textContent =
+      (state.integrating ? '整理中 · ' : '') +
+      (last ? '前回の整理 ' + localTime(last.time) + ' · ' + labels[last.status] + ' · ' + last.elapsed_ms + ' ms' : '整理の履歴なし');
+    if (!dirty) {
+      editorRevision = state.revision;
+      for (const name of fields) {
+        editor.elements[name].value = lists.has(name) ? context[name].join('\n') : context[name];
+      }
+    }
+    document.querySelector('#updated').textContent = '作業メモ更新 ' + localTime(context.updated_at);
+    document.querySelector('#pending-title').textContent =
+      '未整理の発言 ' + state.pending.length + '件 · 破棄 ' + state.dropped + '件';
+    document.querySelector('#processed-title').textContent = '整理済みの発言 ' + state.processed.length + '件';
+    showEntries('#pending', state.pending);
+    showEntries('#processed', state.processed);
+    buttons();
+  }
+
+  async function fetchState() {
+    const response = await fetch('/context/state', {cache: 'no-store'});
+    if (!response.ok) throw new Error();
+    return response.json();
+  }
+
+  async function poll() {
+    if (busy) return;
+    const started = ++revision;
+    try {
+      const latest = await fetchState();
+      if (!busy && started === revision) show(latest);
+    } catch {
+      if (!busy && started === revision) message.textContent = '作業メモを読み込めませんでした。';
+    }
+  }
+
+  async function post(url, body, success) {
+    if (busy) return;
+    busy = true;
+    revision += 1;
+    buttons();
+    try {
+      const response = await fetch(url, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+      });
+      const result = await response.json();
+      if (url === '/context/integrate') {
+        message.textContent = ({
+          started: '整理を開始しました。', empty: '未整理の発言はありません。',
+          consulting: '相談が終わってから整理できます。', integrating: '整理中です。',
+          unavailable: '推論モデルの準備中です。',
+          backoff: '前回の整理に失敗しました。新しい発言を追加するか、5分ほど待ってください。',
+        })[result.status] || '整理を開始できませんでした。';
+      } else if (response.status === 409 && result.status === 'conflict') {
+        const latest = await fetchState();
+        editorRevision = latest.revision;
+        show(latest);
+        message.textContent = 'PC 側でメモが更新されました。もう一度『保存』を押すと、この内容で上書きします。『編集をやめる』で最新の内容を表示します。';
+      } else if (response.ok) {
+        dirty = false;
+        show(result);
+        message.textContent = success;
+      } else {
+        message.textContent = '操作を完了できませんでした。';
+      }
+    } catch {
+      message.textContent = 'ゲートウェイに接続できませんでした。';
+    } finally {
+      busy = false;
+      buttons();
+      await poll();
+    }
+  }
+
+  editor.addEventListener('input', () => {
+    dirty = true;
+    buttons();
+  });
+  discard.addEventListener('click', () => {
+    dirty = false;
+    show(state);
+    message.textContent = '';
+    poll();
+  });
+  editor.addEventListener('submit', event => {
+    event.preventDefault();
+    if (busy || !state) return;
+    const body = Object.fromEntries(fields.map(name => {
+      const value = editor.elements[name].value;
+      return [name, lists.has(name) ? value.split('\n') : value];
+    }));
+    dirty = true;
+    post('/context', {...body, revision: editorRevision}, '作業メモを保存しました。');
+  });
+  integrate.addEventListener('click', () => post('/context/integrate', {}));
+  clear.addEventListener('click', () => {
+    if (confirm('作業メモ、発言、聞き取り途中の音声、デバッグ記録を消去しますか？')) {
+      post('/context/clear', {}, '作業メモ、発言、音声、デバッグ記録を消去しました。');
+    }
+  });
+  buttons();
+  poll();
+  setInterval(poll, 3000);
+</script>
+</html>
