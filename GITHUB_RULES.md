@@ -119,7 +119,7 @@ Google の基準（100行程度が適正、1000行は過大）は、人が全行
 次のコマンドの `insertions` と `deletions` の合計が製品コードの行数になる（bash・PowerShell 共通。先に `git fetch` する）。
 
 ```
-git diff --shortstat origin/main... -- . ':!*.unity' ':!*.prefab' ':!*.asset' ':!*.meta' ':!*.mat' ':!*.inputactions' ':!*.md' ':!*/Tests/*' ':!*/tests/*' ':!*.lock' ':!*lock.json' ':!unity/ProjectSettings' ':!unity/Assets/Samples' ':!unity/Assets/TextMesh Pro' ':!unity/Assets/TutorialInfo'
+git diff --shortstat origin/main... -- . ':!*.unity' ':!*.prefab' ':!*.asset' ':!*.meta' ':!*.mat' ':!*.inputactions' ':!*.md' ':!*Tests/*' ':!*tests/*' ':!*.lock' ':!*lock.json' ':!unity/ProjectSettings' ':!unity/Assets/Samples' ':!unity/Assets/TextMesh Pro' ':!unity/Assets/TutorialInfo'
 ```
 
 大きな PR は、中のコミットを1論理変更ずつに分ける（§2）。レビューはコミット単位で読める。
