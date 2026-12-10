@@ -20,12 +20,8 @@ namespace KomariAR.FistGrab
         [Header("割れる設定")]
         [Tooltip("オフにすると、この窓は投げても割れずに止まる")]
         [SerializeField] bool m_CanShatter = true;
-        [Tooltip("横方向の分割数（既定 5 × 4 = 20 個の破片）")]
-        [SerializeField, Range(2, 8)] int m_Columns = 5;
-        [Tooltip("縦方向の分割数（既定 5 × 4 = 20 個の破片）")]
-        [SerializeField, Range(2, 8)] int m_Rows = 4;
-        [Tooltip("破片が透明になって消えるまでの時間 [秒]")]
-        [SerializeField, Min(0.1f)] float m_FadeDuration = 1.2f;
+        [Tooltip("窓の一番低い縁が床からこの高さ [m] 以内なら、床に当たった点から割れる（それ以外は窓の中心から）")]
+        [SerializeField, Min(0f)] float m_FloorImpactHeight = 0.15f;
 
         [Header("破片の色（窓の Image が見つからないときの既定値）")]
         [SerializeField] Color m_BodyFallbackColor = new Color(0.09f, 0.10f, 0.13f, 0.94f);
@@ -73,6 +69,7 @@ namespace KomariAR.FistGrab
 
         /// <summary>
         /// 窓を破片に割って散らし、窓の種類に合った方法で閉じる。
+        /// 破片は落ちずに外へ散って消える演出なので、impactVelocity は使わない（呼び出し側との互換のために残している）。
         /// </summary>
         public void Shatter(Vector3 impactVelocity, float floorY)
         {
@@ -80,7 +77,7 @@ namespace KomariAR.FistGrab
                 return;
             m_HasShattered = true;
 
-            SpawnShatterEffect(impactVelocity, floorY);
+            SpawnShatterEffect(floorY);
             var closedBy = CloseAfterShatter();
             Debug.Log($"[KomariAR] WindowShatter 割れた: window={gameObject.name} closedBy={closedBy}");
         }
@@ -116,7 +113,7 @@ namespace KomariAR.FistGrab
             return "Destroy";
         }
 
-        void SpawnShatterEffect(Vector3 impactVelocity, float floorY)
+        void SpawnShatterEffect(float floorY)
         {
             if (m_ShardMaterial == null)
             {
@@ -138,7 +135,9 @@ namespace KomariAR.FistGrab
                 rotation = m_CanvasRect.rotation;
             }
 
-            var bodyColor = ReadGraphicColor("Body", m_BodyFallbackColor);
+            var impactPoint = ComputeImpactPoint(center, rotation, width, height, floorY, out var fromFloor);
+            // 設定の窓は本体の画像が "Background" という名前なので、"Body" がなければそちらを使う。
+            var bodyColor = ReadGraphicColor("Body", ReadGraphicColor("Background", m_BodyFallbackColor));
             var titleBarColor = ReadGraphicColor("TitleBar", m_TitleBarFallbackColor);
             var frameColor = ReadGraphicColor("Frame", m_FrameFallbackColor);
 
@@ -150,14 +149,47 @@ namespace KomariAR.FistGrab
                 rotation,
                 width,
                 height,
+                impactPoint,
                 bodyColor,
                 titleBarColor,
-                frameColor,
-                impactVelocity,
-                floorY,
-                m_Columns,
-                m_Rows,
-                m_FadeDuration);
+                ReadTitleBarRatio(),
+                frameColor);
+            Debug.Log(
+                $"[KomariAR] WindowShatter 破片: window={gameObject.name} impact={(fromFloor ? "床" : "中心")} local=({impactPoint.x:F2},{impactPoint.y:F2})");
+        }
+
+        /// <summary>
+        /// 割れた点を窓の面内の座標 [m]（窓の中心が原点）で返す。
+        /// 窓の一番低い縁が床に近ければその縁の点、そうでなければ窓の中心。
+        /// </summary>
+        Vector2 ComputeImpactPoint(Vector3 center, Quaternion rotation, float width, float height, float floorY, out bool fromFloor)
+        {
+            fromFloor = false;
+            var downLocal = Quaternion.Inverse(rotation) * Vector3.down;
+            var downInPlane = new Vector2(downLocal.x, downLocal.y);
+            // 窓がほぼ水平に寝ているときは、面内に「一番低い縁」がないので中心から割る。
+            if (downInPlane.sqrMagnitude < 0.01f)
+                return Vector2.zero;
+
+            downInPlane.Normalize();
+            var distanceToEdgeX = Mathf.Abs(downInPlane.x) > 1e-4f ? width * 0.5f / Mathf.Abs(downInPlane.x) : float.MaxValue;
+            var distanceToEdgeY = Mathf.Abs(downInPlane.y) > 1e-4f ? height * 0.5f / Mathf.Abs(downInPlane.y) : float.MaxValue;
+            var lowestPoint = downInPlane * Mathf.Min(distanceToEdgeX, distanceToEdgeY);
+            var lowestWorldY = center.y + (rotation * lowestPoint).y;
+            if (lowestWorldY - floorY > m_FloorImpactHeight)
+                return Vector2.zero;
+
+            fromFloor = true;
+            // 縁ちょうどだと破片が片側にしか出ないので、少し内側を割れた点にする。
+            return lowestPoint * 0.9f;
+        }
+
+        float ReadTitleBarRatio()
+        {
+            var titleBar = FindDescendant(transform, "TitleBar") as RectTransform;
+            if (titleBar == null || m_CanvasRect == null || m_CanvasRect.rect.height <= 0f)
+                return 0f;
+            return Mathf.Clamp01(titleBar.rect.height / m_CanvasRect.rect.height);
         }
 
         Color ReadGraphicColor(string childName, Color fallback)

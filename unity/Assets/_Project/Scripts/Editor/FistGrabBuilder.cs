@@ -21,10 +21,15 @@ namespace KomariAR.EditorTools
         public const string GeneratedFolder = "Assets/_Project/Generated/FistGrab";
         public const string ShardMaterialPath = GeneratedFolder + "/WindowShatterShard.mat";
 
-        const string k_UrpUnlitShaderName = "Universal Render Pipeline/Unlit";
+        // 破片はガラスの面と光る縁を頂点カラーで塗り分けて 1 つのメッシュで描くため、頂点カラーを使うシェーダーにする。
+        // URP の Unlit は頂点カラーを使わないので、組み込みの Sprites/Default（半透明・両面・ZWrite なし・深度テストあり）を使う。
+        const string k_ShardShaderName = "Sprites/Default";
 
         // CreateWindowShell("ConsultWindow", ...) で作られる相談の窓の根の名前。割れたら消さずに隠す。
         const string k_ConsultWindowRootName = "ConsultWindow";
+
+        // SettingsBuilder.BuildPanel で作られる設定の窓の背景画像の名前。
+        const string k_SettingsBackgroundName = "Background";
 
         // 設定の窓の当たり判定の厚み [m] と、キャンバス面より奥へずらす量 [m]（ほかの窓と同じ値。ボタンの上では UI が先に勝つ）。
         const float k_PanelColliderDepthMeters = 0.01f;
@@ -67,14 +72,14 @@ namespace KomariAR.EditorTools
         }
 
         /// <summary>
-        /// 破片用の URP Unlit 半透明（両面描画）マテリアルをアセットとして作成・取得する。
+        /// 破片用の半透明（両面描画・頂点カラー）マテリアルをアセットとして作成・取得する。
         /// </summary>
         public static Material EnsureShardMaterial()
         {
-            var shader = Shader.Find(k_UrpUnlitShaderName);
+            var shader = Shader.Find(k_ShardShaderName);
             if (shader == null)
             {
-                Debug.LogError($"[KomariAR] FistGrabBuilder: シェーダーが見つかりません: {k_UrpUnlitShaderName}");
+                Debug.LogError($"[KomariAR] FistGrabBuilder: シェーダーが見つかりません: {k_ShardShaderName}");
                 return null;
             }
 
@@ -87,23 +92,13 @@ namespace KomariAR.EditorTools
             }
             else if (material.shader != shader)
             {
+                // 以前の URP Unlit 版のキーワードを残さない（残った数値のプロパティは Sprites/Default では使われない）。
                 material.shader = shader;
+                material.shaderKeywords = System.Array.Empty<string>();
             }
 
-            // URP Unlit の Transparent + 両面描画（破片が回転しても裏側が消えないようにする）。
-            material.SetFloat("_Surface", 1f);
-            material.SetFloat("_Blend", 0f);
-            material.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
-            material.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
-            material.SetInt("_SrcBlendAlpha", (int)BlendMode.One);
-            material.SetInt("_DstBlendAlpha", (int)BlendMode.OneMinusSrcAlpha);
-            material.SetFloat("_ZWrite", 0f);
-            material.SetInt("_Cull", (int)CullMode.Off);
-            material.SetFloat("_AlphaClip", 0f);
-            material.SetColor("_BaseColor", Color.white);
-            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            material.DisableKeyword("_ALPHATEST_ON");
-            material.SetOverrideTag("RenderType", "Transparent");
+            // Sprites/Default はシェーダー側で半透明・両面・ZWrite なしが決まっている。色は頂点カラーで付けるので白にする。
+            material.SetColor("_Color", Color.white);
             material.renderQueue = (int)RenderQueue.Transparent;
             EditorUtility.SetDirty(material);
             return material;
@@ -274,6 +269,24 @@ namespace KomariAR.EditorTools
             {
                 Debug.LogWarning("[KomariAR] FistGrabBuilder: 設定の窓（SettingsMenu.m_PanelRoot）が見つからないため、つかめるようにする設定をスキップしました。");
                 return;
+            }
+
+            // 根は UI レイヤーで作られるが、手の近くの caster の物理マスクは Default だけなので、ほかの窓の根と同じ Default にする
+            // （子の UI はそのまま UI レイヤー。キャンバスはこの根の層で描かれるが、カメラはすべての層を描く）。
+            panelRoot.layer = LayerMask.NameToLayer("Default");
+
+            // 背景の画像が UI のレイを受けると、奥にある当たり判定より UI のヒットが必ず近くなり、遠くの光線でつかめない。
+            // ほかの窓と同じく背景はレイを受けず、ボタン・タブ・スクロールの上でだけ UI が先に勝つようにする。
+            var background = panelRoot.transform.Find(k_SettingsBackgroundName);
+            var backgroundGraphic = background != null ? background.GetComponent<UnityEngine.UI.Graphic>() : null;
+            if (backgroundGraphic != null)
+            {
+                backgroundGraphic.raycastTarget = false;
+                EditorUtility.SetDirty(backgroundGraphic);
+            }
+            else
+            {
+                Debug.LogWarning($"[KomariAR] FistGrabBuilder: 設定の窓の {k_SettingsBackgroundName} が見つからないため、背景のレイを外せませんでした。");
             }
 
             var body = panelRoot.GetComponent<Rigidbody>();
