@@ -2,7 +2,6 @@ using Unity.Collections;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
-using UnityEngine.XR.Interaction.Toolkit.UI;
 
 namespace KomariAR
 {
@@ -214,9 +213,6 @@ namespace KomariAR
         {
             if (m_Pressed || WindowGrab.WindowOwnerScaleTransformer.isScaling || m_Link == null || !m_Link.handClicks)
                 return;
-            // 机の上(キーボードやマウスを触っている手)でのピンチは、クリックにしない。
-            if (IsHandAtDesk(eventData))
-                return;
             if (!TryGetPoint(eventData, out var point))
                 return;
 
@@ -248,16 +244,6 @@ namespace KomariAR
             m_Pressed = false;
             if (m_Link != null)
                 m_Link.SendPointer(displayId, k_ActionUp, m_LastPoint.x, m_LastPoint.y);
-        }
-
-        static bool IsHandAtDesk(PointerEventData eventData)
-        {
-            var desk = DeskPassthrough.instance;
-            if (desk == null || !desk.isActiveAndEnabled)
-                return false;
-            return eventData is TrackedDeviceEventData tracked
-                && tracked.interactor is Component interactor
-                && desk.Contains(interactor.transform.position);
         }
 
         /// <summary>ポインタの位置を、画面の左上を (0, 0)、右下を (1, 1) とした値にする。</summary>

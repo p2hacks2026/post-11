@@ -8,15 +8,13 @@ namespace KomariAR.EditorTools
         public const string BrowserPrefabPath = Root + "/Prefabs/BrowserWindow.prefab";
         public const string DummyImagePath = Root + "/Textures/DummyImage.png";
 
-        // Mac の画面を映すウィンドウと操作パネル、手元だけ現実が見える窓
+        // Mac の画面を映すウィンドウと操作パネル
         public const string MacDisplayPrefabPath = Root + "/Prefabs/MacDisplayWindow.prefab";
         public const string MacPanelPrefabPath = Root + "/Prefabs/MacLinkPanel.prefab";
         public const string ConsultWindowPrefabPath = Root + "/Prefabs/ConsultWindow.prefab";
         public const string ConsultFontSourcePath = Root + "/Fonts/NotoSansJP/NotoSansJP[wght].ttf";
         public const string ConsultTmpFontPath = Root + "/Fonts/NotoSansJP/NotoSansJP-Dynamic.asset";
         public const string MacDisplayMaterialPath = Root + "/Materials/MacDisplay.mat";
-        public const string DeskCutoutMaterialPath = Root + "/Materials/DeskPassthroughCutout.mat";
-        public const string DeskHandleMaterialPath = Root + "/Materials/DeskPassthroughHandle.mat";
 
         // 背景(360 度の HDR パノラマ)。画像を差し替えるときは SkyboxTexturePath を変える。
         public const string SkyboxTexturePath = Root + "/Textures/Skybox/meadow_2_8k.hdr";

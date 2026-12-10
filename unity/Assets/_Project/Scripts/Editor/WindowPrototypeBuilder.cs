@@ -1,6 +1,7 @@
 using System.IO;
 using System.Linq;
 using KomariAR.WindowGrab;
+using KomariAR.HandVisual;
 using TMPro;
 using UnityEditor;
 using UnityEditor.Events;
@@ -14,6 +15,8 @@ using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Attachment;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
+using UnityEngine.XR.Interaction.Toolkit.Interactors.Casters;
 using UnityEngine.XR.Interaction.Toolkit.Transformers;
 using UnityEngine.XR.Interaction.Toolkit.UI;
 #if KOMARI_PICO_SDK
@@ -45,9 +48,6 @@ namespace KomariAR.EditorTools
 
         // Mac の画面: 映像部分の幅 2000 px = 1.0m。高さは映像の縦横比に合わせて実行時に決まる。
         const float k_MacImageWidth = 2000f;
-        // 手元の窓(机の上の、現実が見える範囲)[m]
-        const float k_DeskWidth = 0.8f;
-        const float k_DeskDepth = 0.4f;
 
         // 音声認識モデル(Assets/StreamingAssets からの相対パス)
         const string k_WhisperModelPath = "Whisper/ggml-base.bin";
@@ -411,75 +411,107 @@ namespace KomariAR.EditorTools
             ConsultWindowFactory.BuildAndPlace(shell.root, shell.body, shell.window, rounded, cam, voice);
         }
 
-        /// <summary>手元だけ現実が見える窓をシーンに作る(机の上のキーボードとマウス用)。</summary>
-        static void BuildDeskPassthrough(Camera cam)
+        /// <summary>左右ハンドの Near-Far Interactor の遠距離光線を手の向きより下へ傾ける。</summary>
+        static void ConfigureHandFarRayPitch(GameObject rig)
         {
-            var root = new GameObject("Desk Passthrough");
+            if (rig == null)
+                return;
 
-            var body = root.AddComponent<Rigidbody>();
-            body.isKinematic = true;
-            body.useGravity = false;
-
-            var transformer = root.AddComponent<XRGeneralGrabTransformer>();
-            transformer.allowOneHandedScaling = false;
-            transformer.allowTwoHandedScaling = true; // 取っ手を両手でグーでつかんで広げると大きくなる
-            transformer.clampScaling = true;
-            transformer.minimumScaleRatio = 0.4f;
-            transformer.maximumScaleRatio = 2.5f;
-
-            var grab = root.AddComponent<XRGrabInteractable>();
-            grab.selectMode = InteractableSelectMode.Multiple;
-            grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
-            grab.useDynamicAttach = true;
-            grab.matchAttachPosition = true;
-            grab.matchAttachRotation = true;
-            grab.snapToColliderVolume = false;
-            grab.farAttachMode = InteractableFarAttachMode.Far;
-            grab.trackPosition = true;
-            grab.trackRotation = true;
-            grab.trackScale = true;
-            grab.throwOnDetach = false;
-            grab.smoothPosition = true;
-            grab.smoothRotation = true;
-            grab.addDefaultGrabTransformers = false;
-
-            // くり抜く面: 上向きの四角。当たり判定は付けない(この上で手を動かしても何も掴まない)。
-            var hole = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            hole.name = "Hole";
-            Object.DestroyImmediate(hole.GetComponent<Collider>());
-            hole.transform.SetParent(root.transform, false);
-            hole.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-            hole.transform.localScale = new Vector3(k_DeskWidth, k_DeskDepth, 1f);
-            var holeRenderer = hole.GetComponent<MeshRenderer>();
-            holeRenderer.sharedMaterial = EnsureMaterial(KomariPaths.DeskCutoutMaterialPath, "KomariAR/PassthroughCutout");
-            holeRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            holeRenderer.receiveShadows = false;
-
-            // 取っ手: 奥の縁の細い棒。ここをつまんで窓を動かす。当たり判定は見た目より大きくする。
-            var handle = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            handle.name = "Handle";
-            handle.transform.SetParent(root.transform, false);
-            handle.transform.localPosition = new Vector3(0f, 0f, k_DeskDepth * 0.5f + 0.02f);
-            handle.transform.localScale = new Vector3(0.3f, 0.012f, 0.025f);
-            handle.GetComponent<BoxCollider>().size = new Vector3(1.1f, 5f, 2.6f);
-            var handleMaterial = EnsureMaterial(KomariPaths.DeskHandleMaterialPath, "Universal Render Pipeline/Unlit");
-            if (handleMaterial != null)
+            var configuredCount = 0;
+            foreach (var interactor in rig.GetComponentsInChildren<NearFarInteractor>(true))
             {
-                handleMaterial.SetColor("_BaseColor", new Color(0.85f, 0.9f, 1f, 1f));
-                EditorUtility.SetDirty(handleMaterial);
-            }
-            var handleRenderer = handle.GetComponent<MeshRenderer>();
-            handleRenderer.sharedMaterial = handleMaterial;
-            handleRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            handleRenderer.receiveShadows = false;
+                if (interactor == null)
+                    continue;
+                if (interactor.handedness != InteractorHandedness.Left &&
+                    interactor.handedness != InteractorHandedness.Right)
+                {
+                    continue;
+                }
+                if (!IsHandInteractor(interactor.transform, rig.transform))
+                    continue;
 
-            var desk = root.AddComponent<DeskPassthrough>();
-            var so = new SerializedObject(desk);
-            so.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
-            so.FindProperty("m_Grab").objectReferenceValue = grab;
-            so.FindProperty("m_Width").floatValue = k_DeskWidth;
-            so.FindProperty("m_Depth").floatValue = k_DeskDepth;
-            so.ApplyModifiedPropertiesWithoutUndo();
+                var interactorSo = new SerializedObject(interactor);
+                var farCasterProp = interactorSo.FindProperty("m_FarInteractionCaster");
+                var farCaster = (farCasterProp != null ? farCasterProp.objectReferenceValue as CurveInteractionCaster : null)
+                    ?? interactor.GetComponent<CurveInteractionCaster>();
+                if (farCaster == null)
+                    continue;
+
+                var casterSo = new SerializedObject(farCaster);
+                var castOriginProp = casterSo.FindProperty("m_CastOrigin");
+                var baseOrigin = castOriginProp != null ? castOriginProp.objectReferenceValue as Transform : null;
+                if (baseOrigin == null)
+                    baseOrigin = farCaster.transform;
+
+                var tiltedOrigin = HandRayPitchOffset.FindOrCreateTiltedOrigin(baseOrigin);
+                tiltedOrigin.localPosition = Vector3.zero;
+                tiltedOrigin.localRotation = Quaternion.Euler(HandRayPitchOffset.DefaultDownwardPitchDegrees, 0f, 0f);
+                tiltedOrigin.localScale = Vector3.one;
+
+                if (castOriginProp != null)
+                {
+                    castOriginProp.objectReferenceValue = tiltedOrigin;
+                    casterSo.ApplyModifiedPropertiesWithoutUndo();
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(farCaster);
+                    EditorUtility.SetDirty(farCaster);
+                }
+
+                // 指先の可視ライン基準（PinchPointFollow）も同じ下向き基準に合わせる。
+                UpdatePinchPointFollowTarget(interactor.transform.parent, baseOrigin, tiltedOrigin);
+
+                var pitchOffset = interactor.GetComponent<HandRayPitchOffset>();
+                if (pitchOffset == null)
+                    pitchOffset = interactor.gameObject.AddComponent<HandRayPitchOffset>();
+
+                var offsetSo = new SerializedObject(pitchOffset);
+                offsetSo.FindProperty("m_DownwardPitchDegrees").floatValue = HandRayPitchOffset.DefaultDownwardPitchDegrees;
+                offsetSo.FindProperty("m_FarCaster").objectReferenceValue = farCaster;
+                offsetSo.FindProperty("m_TiltedOrigin").objectReferenceValue = tiltedOrigin;
+                offsetSo.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(pitchOffset);
+
+                configuredCount++;
+            }
+
+            if (configuredCount < 2)
+                Debug.LogWarning($"[KomariAR] WindowPrototypeBuilder: 左右ハンド用の光線角度設定件数が想定未満です（{configuredCount} 件）。");
+        }
+
+        static void UpdatePinchPointFollowTarget(Transform handRoot, Transform baseOrigin, Transform tiltedOrigin)
+        {
+            if (handRoot == null)
+                return;
+
+            foreach (var behaviour in handRoot.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (behaviour == null || behaviour.GetType().Name != "PinchPointFollow")
+                    continue;
+
+                var followSo = new SerializedObject(behaviour);
+                var targetForwardProp = followSo.FindProperty("m_TargetForward");
+                if (targetForwardProp == null || targetForwardProp.objectReferenceValue != baseOrigin)
+                    continue;
+
+                targetForwardProp.objectReferenceValue = tiltedOrigin;
+                followSo.ApplyModifiedPropertiesWithoutUndo();
+                PrefabUtility.RecordPrefabInstancePropertyModifications(behaviour);
+                EditorUtility.SetDirty(behaviour);
+            }
+        }
+
+        static bool IsHandInteractor(Transform interactorTransform, Transform rigRoot)
+        {
+            var current = interactorTransform.parent;
+            while (current != null && current != rigRoot)
+            {
+                var name = current.name;
+                if (name.IndexOf("Controller", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                    return false;
+                if (name.IndexOf("Hand", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                current = current.parent;
+            }
+            return false;
         }
 
         static Button CreateToolbarButton(string name, RectTransform toolbar, Sprite sprite, string text, float fontSize, float width, ref float x)
@@ -574,6 +606,12 @@ namespace KomariAR.EditorTools
                 hands.transform.SetParent(handsParent, false);
                 hands.transform.localPosition = Vector3.zero;
                 hands.transform.localRotation = Quaternion.identity;
+
+                // MR（パススルー有効）のときは白い手を隠し、VR のときだけ表示する。
+                var handVisibility = hands.AddComponent<HandVisualVisibility>();
+                var handVisibilitySo = new SerializedObject(handVisibility);
+                handVisibilitySo.FindProperty("m_Passthrough").objectReferenceValue = passthrough;
+                handVisibilitySo.ApplyModifiedPropertiesWithoutUndo();
             }
             else
             {
@@ -596,6 +634,9 @@ namespace KomariAR.EditorTools
                     drawMeshes.boolValue = false;
                 visualizerSo.ApplyModifiedPropertiesWithoutUndo();
             }
+
+            // 左右ハンドの遠距離光線を手の向きより下へ傾ける。
+            ConfigureHandFarRayPitch(rig);
 
             // UI 入力(Poke とピンチのレイで uGUI のボタンを押せるようにする)
             if (Object.FindFirstObjectByType<EventSystem>(FindObjectsInactive.Include) == null)
@@ -625,8 +666,6 @@ namespace KomariAR.EditorTools
             macSo.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
             macSo.ApplyModifiedPropertiesWithoutUndo();
 
-            // 手元だけ現実が見える窓(キーボードとマウス用)
-            BuildDeskPassthrough(cam);
             SettingsBuilder.Build(rig, cam);
             WristMenuBuilder.Build(rig, cam);
             ContextSettingsBuilder.Build(rig, cam);

@@ -14,7 +14,7 @@ namespace KomariAR.EditorTools
 {
     /// <summary>
     /// グー掴み入力・窓投げ・床割れ演出をシーンとプレハブへ組み込むビルダー。
-    /// WindowPrototypeBuilder.BuildScene の BuildDeskPassthrough(cam) 直後から Build(rig, cam) を呼ぶ。
+    /// WindowPrototypeBuilder.BuildScene から、SettingsBuilder.Build の後に Build(rig, cam) を呼ぶ。
     /// </summary>
     public static class FistGrabBuilder
     {

@@ -145,8 +145,6 @@ namespace KomariAR.FistGrab
 
         bool EvaluateCurrentHand()
         {
-            // 机の上の手（マウスを握る手）を除くと、机の奥の縁の取っ手（机の範囲の余白の内側）も
-            // つかめなくなるため、ここでは除かない。
             if (m_Subsystem == null || !m_Subsystem.running)
                 FindRunningSubsystem();
 
