@@ -81,7 +81,7 @@ namespace KomariAR
         void Update()
         {
             // 両手での拡大縮小が始まったら、押していたクリックは離す。
-            if (m_Pressed && TwoHandScaler.isScaling)
+            if (m_Pressed && WindowGrab.WindowOwnerScaleTransformer.isScaling)
                 Release();
 
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -212,7 +212,7 @@ namespace KomariAR
 
         public void OnPointerDown(PointerEventData eventData)
         {
-            if (m_Pressed || TwoHandScaler.isScaling || m_Link == null || !m_Link.handClicks)
+            if (m_Pressed || WindowGrab.WindowOwnerScaleTransformer.isScaling || m_Link == null || !m_Link.handClicks)
                 return;
             // 机の上(キーボードやマウスを触っている手)でのピンチは、クリックにしない。
             if (IsHandAtDesk(eventData))

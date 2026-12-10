@@ -5,7 +5,6 @@ using UnityEngine.Events;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
-using UnityEngine.XR.Interaction.Toolkit.Transformers;
 
 namespace KomariAR
 {
@@ -17,12 +16,10 @@ namespace KomariAR
     /// </summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(XRGrabInteractable))]
-    [RequireComponent(typeof(XRGeneralGrabTransformer))]
     public class FloatingWindow : MonoBehaviour
     {
         [Header("参照(プレハブ内で設定済み)")]
         [SerializeField] XRGrabInteractable m_Grab;
-        [SerializeField] XRGeneralGrabTransformer m_Transformer;
         [SerializeField] Canvas m_Canvas;
         [SerializeField] Graphic m_Frame;
         [SerializeField] TMP_Text m_TitleLabel;
@@ -88,7 +85,6 @@ namespace KomariAR
         void Reset()
         {
             m_Grab = GetComponent<XRGrabInteractable>();
-            m_Transformer = GetComponent<XRGeneralGrabTransformer>();
             m_Canvas = GetComponentInChildren<Canvas>();
         }
 
@@ -96,11 +92,8 @@ namespace KomariAR
         {
             if (m_Grab == null)
                 m_Grab = GetComponent<XRGrabInteractable>();
-            if (m_Transformer == null)
-                m_Transformer = GetComponent<XRGeneralGrabTransformer>();
 
             m_BaseScale = transform.localScale;
-            ApplyScaleLimits();
             ApplyFaceUserMode();
             UpdateFrameColor();
         }
@@ -135,9 +128,8 @@ namespace KomariAR
             if (m_MaxScale < m_MinScale)
                 m_MaxScale = m_MinScale;
 
-            if (Application.isPlaying && m_Grab != null && m_Transformer != null)
+            if (Application.isPlaying && m_Grab != null)
             {
-                ApplyScaleLimits();
                 ApplyFaceUserMode();
             }
         }
@@ -177,13 +169,6 @@ namespace KomariAR
                 return;
 
             transform.rotation = Quaternion.LookRotation(forward.normalized, Vector3.up);
-        }
-
-        void ApplyScaleLimits()
-        {
-            // 拡大縮小は TwoHandScaler が受け持つ。XRI 側でも行うと、タイトルバーを両手で掴んだときに二重に効く。
-            m_Transformer.allowTwoHandedScaling = false;
-            m_Grab.trackScale = false;
         }
 
         void ApplyFaceUserMode()

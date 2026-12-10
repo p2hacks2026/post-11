@@ -113,7 +113,7 @@ namespace KomariAR
         void Update()
         {
             // 両手での拡大縮小が始まったら、押していたタッチは取り消す(リンクを押したことにしない)。
-            if (m_Pressed && TwoHandScaler.isScaling)
+            if (m_Pressed && WindowGrab.WindowOwnerScaleTransformer.isScaling)
             {
                 m_Pressed = false;
                 m_Dragging = false;
@@ -204,7 +204,7 @@ namespace KomariAR
         public void OnPointerDown(PointerEventData eventData)
         {
             // ページを操作できるのは 1 本目のポインタだけ。拡大縮小の最中は受け付けない。
-            if (m_Pressed || TwoHandScaler.isScaling)
+            if (m_Pressed || WindowGrab.WindowOwnerScaleTransformer.isScaling)
                 return;
             if (!TryGetTexturePoint(eventData, out var point))
                 return;

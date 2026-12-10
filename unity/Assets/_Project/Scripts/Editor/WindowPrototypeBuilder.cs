@@ -1,5 +1,6 @@
 using System.IO;
 using System.Linq;
+using KomariAR.WindowGrab;
 using TMPro;
 using UnityEditor;
 using UnityEditor.Events;
@@ -165,13 +166,10 @@ namespace KomariAR.EditorTools
             box.size = new Vector3(canvasWidth * k_CanvasScale, canvasHeight * k_CanvasScale, 0.01f);
             box.center = new Vector3(0f, 0f, 0.007f);
 
-            var transformer = root.AddComponent<XRGeneralGrabTransformer>();
-            transformer.allowOneHandedScaling = false;
-            transformer.allowTwoHandedScaling = true;
-            transformer.allowTwoHandedRotation = XRGeneralGrabTransformer.TwoHandedRotationMode.TwoHandedAverage;
-            transformer.clampScaling = true;
+            var transformer = root.AddComponent<WindowOwnerScaleTransformer>();
             transformer.minimumScaleRatio = 0.5f;
             transformer.maximumScaleRatio = 3f;
+            transformer.minHandDistance = 0.04f;
 
             var grab = root.AddComponent<XRGrabInteractable>();
             grab.selectMode = InteractableSelectMode.Multiple; // 両手で同時に掴めるようにする
@@ -235,7 +233,6 @@ namespace KomariAR.EditorTools
             var window = root.AddComponent<FloatingWindow>();
             var so = new SerializedObject(window);
             so.FindProperty("m_Grab").objectReferenceValue = grab;
-            so.FindProperty("m_Transformer").objectReferenceValue = transformer;
             so.FindProperty("m_Canvas").objectReferenceValue = canvas;
             so.FindProperty("m_Frame").objectReferenceValue = frame;
             so.FindProperty("m_TitleLabel").objectReferenceValue = title;
@@ -692,13 +689,6 @@ namespace KomariAR.EditorTools
             WristMenuBuilder.Build(rig, cam);
             ContextSettingsBuilder.Build(rig, cam);
             FistGrabBuilder.Build(rig, cam);
-
-            // 両手でつまんで拡大縮小(どこをつまんでも効く)
-            var scalerGo = new GameObject("Two Hand Scaler");
-            var scaler = scalerGo.AddComponent<TwoHandScaler>();
-            var scalerSo = new SerializedObject(scaler);
-            scalerSo.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
-            scalerSo.ApplyModifiedPropertiesWithoutUndo();
 
             // 音声入力(端末内で動く Whisper)。ブラウザのマイクボタンから使う。
             var voiceGo = new GameObject("Voice Input");
