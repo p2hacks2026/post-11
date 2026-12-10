@@ -15,7 +15,7 @@ using NVector3 = System.Numerics.Vector3;
 namespace KomariAR
 {
     /// <summary>
-    /// 頬杖を判定して、手動と同じ相談開始（ConsultController.OpenConsult）を呼ぶ。
+    /// 頬杖を判定して、丸いメニューの「相談」と同じ相談開始（ConsultWindowBridge.ShowAndOpenConsult）を呼ぶ。
     /// 1 秒に 10 回、頭（カメラ）と両手（XR Hands）の位置を集めて CheekRestDetector に渡す。
     /// デバッグをオンにすると、デバッグ用の窓に途中経過を出し、姿勢を CSV に残し、「印」と試験モードを使える。
     /// </summary>
@@ -188,7 +188,7 @@ namespace KomariAR
 
             var controller = m_ConsultWindow != null ? m_ConsultWindow.controller : null;
             bool isIdle = controller == null || controller.CurrentState == ConsultState.Idle;
-            bool consent = controller != null && controller.HasFullConsent;
+            bool consent = controller != null && controller.HasFullConsent && m_ConsultWindow.hasConsent;
             // 反応で相談を開くと状態が変わるので、判定したときの状態を先に残す。
             frame.ConsultState = controller != null ? controller.CurrentState.ToString() : "None";
             m_Gate.Observe(now, isIdle);
@@ -219,7 +219,8 @@ namespace KomariAR
             else
             {
                 BringConsultWindowIntoView();
-                controller.OpenConsult();
+                // 割れて隠れた窓は正面へ出し直してから開く。
+                m_ConsultWindow.ShowAndOpenConsult();
                 outcome = "opened";
             }
 
