@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -49,6 +50,12 @@ namespace KomariAR
         [SerializeField] TextMeshProUGUI m_MarkerLabel;
         [SerializeField] TextMeshProUGUI m_TestModeLabel;
 
+        /// <summary>デバッグ用の窓を置く位置（頭から見た向き・距離・高さ）。目の高さなので、相談の窓（右・少し下）と MacLink のパネル（左下）に重ならない。</summary>
+        public const float DebugWindowYawDegrees = -16f;
+        public const float DebugWindowDistanceMeters = 0.62f;
+        public const float DebugWindowHeightOffsetMeters = 0f;
+
+        const float k_TrackingWaitSeconds = 3f;
         const float k_ReactionShowSeconds = 2f;
         const int k_JointCount = 26;
         const int k_CsvFlushRows = 10;
@@ -83,13 +90,29 @@ namespace KomariAR
             m_TestMode = m_TestModeOnStart;
         }
 
-        void Start()
+        IEnumerator Start()
         {
             if (m_DebugWindow != null)
                 m_DebugWindow.SetActive(m_Debug);
             if (m_ReactionLabel != null)
                 m_ReactionLabel.text = string.Empty;
             RefreshButtonLabels();
+
+            if (!m_Debug || m_DebugWindow == null)
+                yield break;
+
+            // シーンでは部屋の原点から置いてあるので、頭の位置が入るのを待ってから頭の前に置き直す（相談の窓と同じ）。
+            var deadline = Time.realtimeSinceStartup + k_TrackingWaitSeconds;
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                var head = ResolveHead();
+                if (head != null && head.localPosition.sqrMagnitude > 1e-6f)
+                    break;
+                yield return null;
+            }
+
+            yield return null;
+            PlaceDebugWindowInFrontOfHead();
         }
 
         void OnDisable() => CloseCsv();
@@ -206,11 +229,33 @@ namespace KomariAR
 
         HeadPose ReadHead()
         {
+            var head = ResolveHead();
+            if (head == null)
+                return new HeadPose(NVector3.Zero, NQuaternion.Identity);
+            return new HeadPose(ToN(head.position), ToN(head.rotation));
+        }
+
+        Transform ResolveHead()
+        {
             if (m_Head == null && Camera.main != null)
                 m_Head = Camera.main.transform;
-            if (m_Head == null)
-                return new HeadPose(NVector3.Zero, NQuaternion.Identity);
-            return new HeadPose(ToN(m_Head.position), ToN(m_Head.rotation));
+            return m_Head;
+        }
+
+        void PlaceDebugWindowInFrontOfHead()
+        {
+            var head = ResolveHead();
+            if (head == null)
+                return;
+
+            var flatForward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+            if (flatForward.sqrMagnitude < 1e-6f)
+                flatForward = Vector3.forward;
+            flatForward.Normalize();
+
+            var direction = Quaternion.AngleAxis(DebugWindowYawDegrees, Vector3.up) * flatForward;
+            var position = head.position + direction * DebugWindowDistanceMeters + Vector3.up * DebugWindowHeightOffsetMeters;
+            m_DebugWindow.transform.SetPositionAndRotation(position, Quaternion.LookRotation(position - head.position, Vector3.up));
         }
 
         CheekRestHandFrame ReadHand(Handedness handedness)

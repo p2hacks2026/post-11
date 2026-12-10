@@ -10,12 +10,9 @@ namespace KomariAR.EditorTools
 {
     public static partial class WindowPrototypeBuilder
     {
-        // 相談の窓（右 24 度）の左隣に、同じ距離・高さで置く。掴んで動かせる。
+        // 位置は CheekRestTrigger が起動後に頭の前へ置き直す。ここではシーンを開いたときの目安として同じ位置に置く。掴んで動かせる。
         const float k_CheekRestDebugWidth = 900f;
         const float k_CheekRestDebugHeight = 600f;
-        const float k_CheekRestDebugYawDegrees = -16f;
-        const float k_CheekRestDebugDistanceMeters = 0.62f;
-        const float k_CheekRestDebugHeightOffsetMeters = -0.15f;
 
         /// <summary>頬杖の判定（CheekRestTrigger）と、そのデバッグ用の窓をシーンに作る。</summary>
         static void BuildCheekRest(GameObject consultWindow, Camera cam)
@@ -70,8 +67,8 @@ namespace KomariAR.EditorTools
             foreach (var text in shell.root.GetComponentsInChildren<TextMeshProUGUI>(true))
                 text.font = font;
 
-            var direction = Quaternion.AngleAxis(k_CheekRestDebugYawDegrees, Vector3.up) * Vector3.forward;
-            var position = direction * k_CheekRestDebugDistanceMeters + Vector3.up * k_CheekRestDebugHeightOffsetMeters;
+            var direction = Quaternion.AngleAxis(CheekRestTrigger.DebugWindowYawDegrees, Vector3.up) * Vector3.forward;
+            var position = direction * CheekRestTrigger.DebugWindowDistanceMeters + Vector3.up * CheekRestTrigger.DebugWindowHeightOffsetMeters;
             shell.root.transform.SetPositionAndRotation(position, Quaternion.LookRotation(position.normalized, Vector3.up));
 
             var trigger = new GameObject("CheekRestTrigger").AddComponent<CheekRestTrigger>();
