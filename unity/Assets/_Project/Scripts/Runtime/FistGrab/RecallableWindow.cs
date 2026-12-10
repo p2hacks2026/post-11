@@ -22,6 +22,11 @@ namespace KomariAR.FistGrab
         /// <summary>窓を隠す（割れたときに WindowShatter から呼ばれる）。</summary>
         public void Hide()
         {
+            // 相談の途中で割れたときは相談を閉じる（見えないまま音を PC へ送り続けないように）。
+            var consult = GetComponentInChildren<Inspire.Consult.ConsultController>(true);
+            if (consult != null && consult.CurrentState != Inspire.Consult.Core.ConsultState.Idle)
+                consult.CloseConsult();
+
             SetVisible(false);
             Debug.Log($"[KomariAR] RecallableWindow 隠した: window={gameObject.name}");
         }

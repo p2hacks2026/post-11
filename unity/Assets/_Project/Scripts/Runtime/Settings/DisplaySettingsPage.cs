@@ -173,6 +173,11 @@ namespace KomariAR.Settings
             }
 
             consultWindow.ShowInFront();
+
+            // 設定の窓（正面 0.55 m）の真後ろに隠れないよう、設定を閉じて相談の窓を見せる。
+            var menu = FindFirstObjectByType<SettingsMenu>(FindObjectsInactive.Include);
+            if (menu != null)
+                menu.Close();
         }
 
         void BuildSpaceSection(RectTransform content, TMP_FontAsset font)
