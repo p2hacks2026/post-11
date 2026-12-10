@@ -139,7 +139,7 @@ namespace KomariAR.EditorTools
         // ------------------------------------------------------------------
 
         /// <summary>掴める枠・タイトルバー・閉じるボタンまでを備えた、中身が空のウィンドウ。</summary>
-        sealed class WindowShell
+        internal sealed class WindowShell
         {
             public GameObject root;
             public BoxCollider grabCollider;
@@ -148,7 +148,7 @@ namespace KomariAR.EditorTools
             public FloatingWindow window;
         }
 
-        static WindowShell CreateWindowShell(string name, float canvasWidth, float canvasHeight, Sprite rounded)
+        internal static WindowShell CreateWindowShell(string name, float canvasWidth, float canvasHeight, Sprite rounded)
         {
             // ルート: スケール 1 のまま(倍率 0.5〜3 の基準になる)。掴む判定はここに置く。
             var root = new GameObject(name);
@@ -671,6 +671,14 @@ namespace KomariAR.EditorTools
             ContextSettingsBuilder.Build(rig, cam);
             FistGrabBuilder.Build(rig, cam);
             RadialMenuBuilder.Build(rig, cam);
+            WhiteboardBuilder.Build(rig, cam);
+            // ラディアルメニューの左上(ホワイトボード)で、頭の正面にホワイトボードを出す。
+            var radialMenu = Object.FindFirstObjectByType<KomariAR.RadialMenu.RadialMenuController>(FindObjectsInactive.Include);
+            var boardSpawner = Object.FindFirstObjectByType<KomariAR.Whiteboard.WhiteboardSpawner>(FindObjectsInactive.Include);
+            if (radialMenu != null && boardSpawner != null)
+                UnityEventTools.AddPersistentListener(radialMenu.whiteboardRequested, boardSpawner.SpawnInFront);
+            else
+                Debug.LogWarning("ラディアルメニューかホワイトボードが見つからず、メニューからホワイトボードを出せません。");
 
             // 音声入力(端末内で動く Whisper)。ブラウザのマイクボタンから使う。
             var voiceGo = new GameObject("Voice Input");
