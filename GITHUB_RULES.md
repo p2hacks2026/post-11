@@ -23,15 +23,17 @@ refactor/audio-engine-split    chore/bump-deps
 PR の base は常に `main` にする。前の PR のブランチを base にした PR（Stacked Diffs）は出さない。
 複数の機能を集めてから `main` に入れる統合ブランチも作らない。
 
-積み上げた PR は、手前を Squash merge（§5）した後、後続を rebase して上げ直さないと `main` に入らない。
-上げ直しには force push が要るが、force push は禁止している（[AI_OPERATIONS_POLICY.md](AI_OPERATIONS_POLICY.md) §3）。
-実際に #38〜#41、#51〜#54、#56〜#59 の 12 本は1本もマージされず、最後に巨大な PR（#61、#63）へまとめて `main` に入れた。
+積み上げると、手前を Squash merge（§5）した後に後続を rebase して付け替えることになり、force push が要る。
+force push は禁止している（[AI_OPERATIONS_POLICY.md](AI_OPERATIONS_POLICY.md) §3）。
+またマージは人の明示指示でしか行わないため、手前が入るまで積み上げが伸び続ける。
+実際に Unity 側の積み上げ（#38〜#41、#51〜#54、#56〜#59 など）は1本もマージされず、#61 にまとめて `main` に入れた。
+PC 側の積み上げも #63 にまとめた。
 
 前の PR に依存する変更は、次の順で進める。
 
 1. 前の PR のマージを待つ間は、前のブランチから新しいブランチを切って作業してよい。PR はまだ出さない
-2. 前の PR が `main` に入ったら、`git merge origin/main` で `main` を取り込む。
-   rebase も force push も要らない。前の PR の部分で衝突したら `main` 側を採る
+2. 前の PR が `main` に入ったら、`git fetch` の後 `git merge origin/main` で `main` を取り込む。
+   rebase も force push も要らない。衝突したら、`main` 側（前の PR の最終版）を土台に自分の変更を残して解消する
 3. base を `main` にして PR を出す。Squash merge なので、取り込みのマージコミットは `main` に残らない
 
 ---
