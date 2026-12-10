@@ -205,7 +205,25 @@ INTENT_SLOT = 1
 INTENT_TIMEOUT_SECS = 1.5
 INTENT_FAILURE_LIMIT = 3
 INTENT_COOLDOWN_SECS = 60
-INTENT_END_THRESHOLD = 0.999877
+DEFAULT_INTENT_END_THRESHOLD = 0.999877
+
+
+def intent_end_threshold_setting() -> float:
+    # The default was tuned for LFM2.5-1.2B-JP. Retune it with tools/eval_intent.py
+    # when INSPIRE_LLM_MODEL selects another model.
+    value = os.getenv("INSPIRE_INTENT_END_THRESHOLD", "").strip()
+    if not value:
+        return DEFAULT_INTENT_END_THRESHOLD
+    try:
+        threshold = float(value)
+    except ValueError:
+        raise ValueError("INSPIRE_INTENT_END_THRESHOLD must be a number.") from None
+    if not 0.0 < threshold <= 1.0:
+        raise ValueError("INSPIRE_INTENT_END_THRESHOLD must be in (0, 1].")
+    return threshold
+
+
+INTENT_END_THRESHOLD = intent_end_threshold_setting()
 INTENT_INSTRUCTION = (
     "相談をここで締める返答だけend。明確な別れ・締めのお礼・終了指示もend。"
     "質問、相づち、話題への回答、引用、未確定の意向はcontinue。"

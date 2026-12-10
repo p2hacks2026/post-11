@@ -38,7 +38,7 @@ Set-Location pc-inference
 
 LLM による終了判定は `INSPIRE_INTENT_LLM=on` が既定です。規則だけで判定するには起動前に PowerShell で `$env:INSPIRE_INTENT_LLM = 'off'` を設定します。LLM 判定が 3 回連続で失敗または時間切れになると、60 秒間は規則だけで判定します。
 
-しきい値 0.999877 を決めた架空の 309 件では、規則に LLM を加えて拾えた終了は 0 件で、誤終了は継続すべき 156 件中 4 件増えました。モデルを差し替えたら `tools/eval_intent.py ../local_only/eval/intent-new-model.json --intents-only` でしきい値を調整し、別のケースで効果を再評価します。しきい値は `inspire_gateway/models.py` の `INTENT_END_THRESHOLD` です。
+しきい値 0.999877 を決めた架空の 309 件では、規則に LLM を加えて拾えた終了は 0 件で、誤終了は継続すべき 156 件中 4 件増えました。モデルを差し替えたら `tools/eval_intent.py ../local_only/eval/intent-new-model.json --intents-only` でしきい値を調整し、別のケースで効果を再評価します。しきい値の既定は `inspire_gateway/models.py` の `DEFAULT_INTENT_END_THRESHOLD` で、環境変数 `INSPIRE_INTENT_END_THRESHOLD` で替えられます（下の「LLM を切り替える」）。
 
 llama-server は `--parallel 2 -c 8192` で起動します。各スロットの文脈長は 4096 トークンです。返信・整理にはスロット 0、終了判定にはスロット 1 を指定します。終了判定の固定指示をスロット 1 に準備し、各回の入力はその後ろに置きます。指示と判定時間の上限は `inspire_gateway/models.py` の定数で調整できます。
 
@@ -52,6 +52,30 @@ llama-server は `--parallel 2 -c 8192` で起動します。各スロットの�
 時間切れではゲートウェイ側の要求だけが取り消され、llama-server 側の処理は残ることがあるため、失敗が続いた場合は回路遮断で後続の LLM 判定を止めます。
 
 クライアントは `local_only/fixtures/cases.json` のケースを実時間で再生します。連結ケースでは素材端のデジタル無音をメモリ上で除き、指定の `gap_ms` を挟みます。全ケースが期待どおりなら終了コードは 0、相違があれば 1 です。辞退ケースでは `end` が返り、返信の文字数は空欄になります。`--show-text` を指定すると、固定 WAV の文字起こしと返信がコンソールに表示されます。
+
+## LLM を切り替える
+
+環境変数を設定せずに起動すると、CPU 用の llama-server と LFM2.5-1.2B-JP を使います。GPU 用のビルドやほかのモデルを使うときは、起動前に PowerShell で次の環境変数を設定します。パスは絶対パスか、`local_only/llm` からの相対パスで指定します。
+
+| 環境変数 | 内容 | 既定 |
+| --- | --- | --- |
+| `INSPIRE_LLM_SERVER` | llama-server の実行ファイル | `bin/llama/llama-server.exe` |
+| `INSPIRE_LLM_MODEL` | GGUF のモデル | `models/LFM2.5-1.2B-JP-202606-Q4_K_M.gguf` |
+| `INSPIRE_LLM_THREADS` | CPU のスレッド数（`-t`） | `4` |
+| `INSPIRE_LLM_GPU_LAYERS` | GPU に載せる層の数（`-ngl`）。すべて載せるなら `99` | `0` |
+| `INSPIRE_INTENT_END_THRESHOLD` | 終了判定のしきい値（0 より大きく 1 以下） | `0.999877` |
+
+たとえば、Vulkan 版の llama.cpp を `local_only/llm/bin/llama-vulkan` に置いた場合は、次のように起動します。
+
+```powershell
+$env:INSPIRE_LLM_SERVER = 'bin/llama-vulkan/llama-server.exe'
+$env:INSPIRE_LLM_MODEL = 'models/<モデル>.gguf'
+$env:INSPIRE_LLM_GPU_LAYERS = '99'
+$env:INSPIRE_INTENT_LLM = 'off'
+./Start-Gateway.ps1 -AdbReverse
+```
+
+返信と終了判定の指示は ChatML（`<|im_start|>`）の形式で組み立てるため、ほかのチャット形式のモデルは起動後の準備で失敗します。終了判定のしきい値は LFM2.5-1.2B-JP で決めた値です。ほかのモデルでは `INSPIRE_INTENT_LLM` を `off` にするか、`tools/eval_intent.py` でしきい値を決め直して `INSPIRE_INTENT_END_THRESHOLD` に設定します。評価のコマンド（`eval_replies.py` の評価用サーバー、`eval_intent.py`）も、同じ環境変数で選んだ llama-server とモデルを使います。
 
 ## 計測ログを読む
 

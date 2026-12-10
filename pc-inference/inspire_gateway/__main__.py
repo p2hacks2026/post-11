@@ -1,5 +1,7 @@
 """Start both services and own the llama-server subprocess lifetime."""
 import argparse
+import os
+from pathlib import Path
 import signal
 import socket
 import subprocess
@@ -9,6 +11,11 @@ import uvicorn
 from .app import create_app
 from .resources import local_only
 
+DEFAULT_LLAMA_SERVER = "bin/llama/llama-server.exe"
+DEFAULT_LLM_MODEL = "models/LFM2.5-1.2B-JP-202606-Q4_K_M.gguf"
+DEFAULT_LLM_THREADS = 4
+DEFAULT_LLM_GPU_LAYERS = 0
+
 
 def check_ports():
     for port in (8765, 8090):
@@ -16,12 +23,36 @@ def check_ports():
             probe.bind(("127.0.0.1", port))
 
 
+def llm_asset_path(env_name: str, default: str) -> str:
+    """Resolve an override, or the default, relative to local_only/llm unless it is absolute."""
+    path = Path(os.getenv(env_name, "").strip() or default)
+    if not path.is_absolute():
+        path = local_only() / "llm" / path
+    return str(path)
+
+
+def llm_int_setting(env_name: str, default: int) -> str:
+    value = os.getenv(env_name, "").strip()
+    if not value:
+        return str(default)
+    try:
+        number = int(value)
+    except ValueError:
+        raise ValueError(f"{env_name} must be an integer.") from None
+    if number < 0:
+        raise ValueError(f"{env_name} must not be negative.")
+    return str(number)
+
+
 def llama_args(port: int) -> list[str]:
-    assets = local_only() / "llm"
+    # Unset variables keep the CPU defaults. A GPU build and a larger model can be
+    # selected per PC without code changes.
     return [
-        str(assets / "bin/llama/llama-server.exe"),
-        "-m", str(assets / "models/LFM2.5-1.2B-JP-202606-Q4_K_M.gguf"),
-        "--host", "127.0.0.1", "--port", str(port), "-c", "8192", "-t", "4", "-ngl", "0",
+        llm_asset_path("INSPIRE_LLM_SERVER", DEFAULT_LLAMA_SERVER),
+        "-m", llm_asset_path("INSPIRE_LLM_MODEL", DEFAULT_LLM_MODEL),
+        "--host", "127.0.0.1", "--port", str(port), "-c", "8192",
+        "-t", llm_int_setting("INSPIRE_LLM_THREADS", DEFAULT_LLM_THREADS),
+        "-ngl", llm_int_setting("INSPIRE_LLM_GPU_LAYERS", DEFAULT_LLM_GPU_LAYERS),
         "--parallel", "2", "--reasoning", "off", "--offline", "--no-webui", "--cache-ram", "0",
         "--checkpoint-min-step", "0",
     ]
