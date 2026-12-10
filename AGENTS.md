@@ -78,7 +78,8 @@ Claude用の指示と本書は独立して管理する。CLAUDE.mdをCodexの指
 - ブランチ名: `<type>/<issue番号>-<英語kebab-case>`。Issue がなければ番号を省略してよい。
 - コミット名: `<type>: <日本語の一言>`（scope なし、20字程度）。
   本文には「なぜ」を書き、1コミットを1論理変更にする。
-- PR が400行を超えたら分割を検討し、600行超は原則分割する。
+- PR は1機能ずつ出し、製品コードが2,000行を超えたら分けなかった理由を書く（数え方は GITHUB_RULES.md §3）。
+- PR の base は常に `main`。PR を積み上げず、統合ブランチも作らない（GITHUB_RULES.md §1）。
 - コミット・プッシュ・PR 作成は確認なしで行ってよい（[AI_OPERATIONS_POLICY.md](AI_OPERATIONS_POLICY.md) §2）。
 - **マージは、ユーザーの明示指示があるときだけ。** 承認者は人。
 - Claude と Codex が同時に編集する場合は、別 worktree または別チェックアウトを使う。

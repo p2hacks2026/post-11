@@ -18,18 +18,23 @@ refactor/audio-engine-split    chore/bump-deps
 
 `<type>` は §2 のコミット type と同じ語彙。Issue がなければ番号を省略してよい。
 
-### 大きな変更は積み上げて出す（Stacked Diffs）
+### PR を積み上げない
 
-1つの大きな変更は、依存関係のある複数の小さな PR に分割する。
-メルカリの事例では最大 PR が 40% 縮小し、レビュー期間が 7% 短縮された。
+PR の base は常に `main` にする。前の PR のブランチを base にした PR（Stacked Diffs）は出さない。
+複数の機能を集めてから `main` に入れる統合ブランチも作らない。
 
-```
-main ─ feat/123-a-schema ─ feat/123-b-repository ─ feat/123-c-handler
-```
+積み上げると、手前を Squash merge（§5）した後に後続を rebase して付け替えることになり、force push が要る。
+force push は禁止している（[AI_OPERATIONS_POLICY.md](AI_OPERATIONS_POLICY.md) §3）。
+またマージは人の明示指示でしか行わないため、手前が入るまで積み上げが伸び続ける。
+実際に Unity 側の積み上げ（#38〜#41、#51〜#54、#56〜#59 など）は1本もマージされず、#61 にまとめて `main` に入れた。
+PC 側の積み上げも #63 にまとめた。
 
-各 PR の base は1つ前のブランチにし、PR 説明に依存関係を書く。
-手前がマージされたら後続を rebase して base を `main` に付け替える。
-（頻繁な rebase を伴うため、単独の実装者が作業する場合に限る）
+前の PR に依存する変更は、次の順で進める。
+
+1. 前の PR のマージを待つ間は、前のブランチから新しいブランチを切って作業してよい。PR はまだ出さない
+2. 前の PR が `main` に入ったら、`git fetch` の後 `git merge origin/main` で `main` を取り込む。
+   rebase も force push も要らない。衝突したら、`main` 側（前の PR の最終版）を土台に自分の変更を残して解消する
+3. base を `main` にして PR を出す。Squash merge なので、取り込みのマージコミットは `main` に残らない
 
 ---
 
@@ -97,12 +102,32 @@ Assisted-by: Claude Code (claude-sonnet-5-5)
 
 ### サイズ
 
-Google の基準では **100行程度が適正、1000行は過大**。実務上は
-**400行超で分割を検討し、600行超は原則分割する**（自動生成ファイルは除外可、その旨を明記）。
-小さい PR はレビューが速く・丁寧になり、バグが入りにくい。
-**大きすぎるという理由だけで差し戻してよい。**
+**1 PR ＝ 1機能**を基準にする。人が1回の確認手順で確かめられ、壊れたら丸ごと戻せる単位にする。
 
-分割の指針: リファクタリングと機能追加は分ける。不要コードの削除も混ぜず別 PR にする。
+Google の基準（100行程度が適正、1000行は過大）は、人が全行を読むレビューを前提にしている。
+このリポジトリは人の承認を必須にせず、AI のセルフレビューと人の動作確認で品質を担保する（§4）。
+そのため行数ではなく、確かめられる単位で区切る。
+
+**製品コードが 2,000 行を超えたら、PR の説明に「分けなかった理由」を書く。** 分割は強制しない。
+理由のない 2,000 行超の PR は、大きすぎるという理由だけで差し戻してよい。分けるときも積み上げない（§1）。
+
+行数は**製品コード**（アプリとして動く手書きのコード）の追加＋削除で数える。次は数えない。
+
+- Unity エディタが書き出すファイル: `.unity` `.prefab` `.asset` `.meta` `.mat` `.inputactions`、`unity/ProjectSettings/`
+- 外部から取り込んだもの: `unity/Assets/Samples/`、`unity/Assets/TextMesh Pro/`、`unity/Assets/TutorialInfo/`、ロックファイル
+- テスト（`Tests/`、`tests/`）と文書（`.md`）
+- 移動しただけのファイル（git がリネームとして検出するもの）
+
+次のコマンドの `insertions` と `deletions` の合計が製品コードの行数になる（bash・PowerShell 共通。先に `git fetch` する）。
+
+```
+git diff --shortstat origin/main... -- . ':!*.unity' ':!*.prefab' ':!*.asset' ':!*.meta' ':!*.mat' ':!*.inputactions' ':!*.md' ':!*Tests/*' ':!*tests/*' ':!*.lock' ':!*lock.json' ':!unity/ProjectSettings' ':!unity/Assets/Samples' ':!unity/Assets/TextMesh Pro' ':!unity/Assets/TutorialInfo'
+```
+
+大きな PR は、中のコミットを1論理変更ずつに分ける（§2）。レビューはコミット単位で読める。
+
+分割の指針: 既存コードのリファクタリングと機能追加は分ける。不要コードの削除も混ぜず別 PR にする。
+この PR で書いたコードの整理（[CLAUDE.md](CLAUDE.md) §2）は同じ PR でよい。差分は `main` との差なので、整理しても行数はほとんど増えない。
 
 ### タイトルと説明
 
@@ -120,7 +145,7 @@ Google の基準では **100行程度が適正、1000行は過大**。実務上�
 - [ ] 差分を通読し、デバッグ出力・コメントアウト・秘密情報が残っていない
 - [ ] 変更箇所のリファクタリングを済ませた（[CLAUDE.md](CLAUDE.md) §2）
 - [ ] 仕様・ドキュメントへの影響を同じ PR で更新した
-- [ ] 400行超なら、分割できないか検討した
+- [ ] 製品コードが 2,000 行を超えたら、分けなかった理由を PR に書いた（§3）
 
 ---
 
@@ -226,7 +251,6 @@ Claude が指摘し、人が根拠を示して反論した／同じ指示を繰�
 [Google: Standard of Code Review](https://google.github.io/eng-practices/review/reviewer/standard.html) /
 [Google: Code Review Comments](https://google.github.io/eng-practices/review/reviewer/comments.html) /
 [Google: Small CLs](https://google.github.io/eng-practices/review/developer/small-cls.html) /
-[メルカリ: Stacking手法のケーススタディ](https://engineering.mercari.com/blog/entry/20231209-git-branch-strategy-stacked-diffs-case-study/) /
 [メルカリ: レビュープロセスの統制](https://engineering.mercari.com/blog/entry/20211213-8f5f5a5aee/) /
 [Anthropic: Best practices for Claude Code](https://code.claude.com/docs/en/best-practices) /
 [Conventional Commits v1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)
