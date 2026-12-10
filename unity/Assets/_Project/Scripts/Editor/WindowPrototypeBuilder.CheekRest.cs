@@ -35,6 +35,8 @@ namespace KomariAR.EditorTools
             var status = CreateText("Status", shell.body, string.Empty, 20f, TextAlignmentOptions.TopLeft);
             Stretch(status.rectTransform, 24f, 24f, k_TitleBarHeight + 12f, margin + buttonHeight + reactionHeight + 12f);
             status.textWrappingMode = TextWrappingModes.Normal;
+            // フォントが細い（Thin）ので、太字にして読みやすくする。20 pt の太字でも枠に収まる。
+            status.fontStyle = FontStyles.Bold;
 
             var reaction = CreateText("Reaction", shell.body, string.Empty, 48f, TextAlignmentOptions.Center);
             reaction.fontStyle = FontStyles.Bold;
