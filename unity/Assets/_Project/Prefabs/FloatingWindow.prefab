@@ -150,7 +150,7 @@ MonoBehaviour:
   m_FillOrigin: 0
   m_UseSpriteMesh: 0
   m_PixelsPerUnitMultiplier: 1
---- !u!1 &3360467202960342682
+--- !u!1 &3470120738687178996
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -158,9 +158,9 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 6461183789611464146}
-  - component: {fileID: 4102516378578768000}
-  - component: {fileID: 733319271138165327}
+  - component: {fileID: 4928924220574674187}
+  - component: {fileID: 4482752694870605081}
+  - component: {fileID: 3875170340274333986}
   m_Layer: 5
   m_Name: Label
   m_TagString: Untagged
@@ -168,40 +168,40 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!224 &6461183789611464146
+--- !u!224 &4928924220574674187
 RectTransform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 3360467202960342682}
+  m_GameObject: {fileID: 3470120738687178996}
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
-  m_Father: {fileID: 6284377938706171464}
+  m_Father: {fileID: 2183048648742130607}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 1, y: 1}
   m_AnchoredPosition: {x: 0, y: 0}
   m_SizeDelta: {x: 0, y: 0}
   m_Pivot: {x: 0.5, y: 0.5}
---- !u!222 &4102516378578768000
+--- !u!222 &4482752694870605081
 CanvasRenderer:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 3360467202960342682}
+  m_GameObject: {fileID: 3470120738687178996}
   m_CullTransparentMesh: 1
---- !u!114 &733319271138165327
+--- !u!114 &3875170340274333986
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 3360467202960342682}
+  m_GameObject: {fileID: 3470120738687178996}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: f4688fdb7df04437aeb418b961361dc5, type: 3}
@@ -215,7 +215,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: X
+  m_text: 'Face me: OFF'
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
@@ -242,8 +242,8 @@ MonoBehaviour:
   m_faceColor:
     serializedVersion: 2
     rgba: 4294967295
-  m_fontSize: 30
-  m_fontSizeBase: 30
+  m_fontSize: 20
+  m_fontSizeBase: 20
   m_fontWeight: 400
   m_enableAutoSizing: 0
   m_fontSizeMin: 18
@@ -318,7 +318,7 @@ RectTransform:
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
-  - {fileID: 6461183789611464146}
+  - {fileID: 1663356661684180176}
   m_Father: {fileID: 3448046610823274701}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 1, y: 0.5}
@@ -759,7 +759,7 @@ GameObject:
   - component: {fileID: 5919611425736278272}
   - component: {fileID: 7577382865486830941}
   - component: {fileID: 3405112843596128830}
-  - component: {fileID: 4396966480367065343}
+  - component: {fileID: 1485825422892671001}
   - component: {fileID: 1968551077132048512}
   - component: {fileID: 5654211005723140130}
   - component: {fileID: 5198757333995595643}
@@ -835,7 +835,7 @@ BoxCollider:
   serializedVersion: 3
   m_Size: {x: 0.4, y: 0.3, z: 0.01}
   m_Center: {x: 0, y: 0, z: 0.007}
---- !u!114 &4396966480367065343
+--- !u!114 &1485825422892671001
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -844,20 +844,12 @@ MonoBehaviour:
   m_GameObject: {fileID: 7267759798355793308}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: d0a1302d0d134fa8a2a5b3bf4aec3c20, type: 3}
+  m_Script: {fileID: 11500000, guid: 5b39520573eb16542a1c77247d1a5c73, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Unity.XR.Interaction.Toolkit::UnityEngine.XR.Interaction.Toolkit.Transformers.XRGeneralGrabTransformer
-  m_PermittedDisplacementAxes: 7
-  m_ConstrainedAxisDisplacementMode: 1
-  m_TwoHandedRotationMode: 2
-  m_AllowOneHandedScaling: 0
-  m_AllowTwoHandedScaling: 1
-  m_OneHandedScaleSpeed: 0.5
-  m_ThresholdMoveRatioForScale: 0.05
-  m_ClampScaling: 1
-  m_MinimumScaleRatio: 0.5
-  m_MaximumScaleRatio: 3
-  m_ScaleMultiplier: 0.25
+  m_EditorClassIdentifier: KomariAR.Runtime::KomariAR.WindowGrab.WindowOwnerScaleTransformer
+  m_MinScaleRatio: 0.5
+  m_MaxScaleRatio: 3
+  m_MinHandDistance: 0.04
 --- !u!114 &1968551077132048512
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1001,11 +993,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: KomariAR.Runtime::KomariAR.FloatingWindow
   m_Grab: {fileID: 1968551077132048512}
-  m_Transformer: {fileID: 4396966480367065343}
   m_Canvas: {fileID: 3017928895918257599}
   m_Frame: {fileID: 9059371926169065224}
   m_TitleLabel: {fileID: 1438479106434941351}
-  m_FaceUserLabel: {fileID: 9041934761663675689}
+  m_FaceUserLabel: {fileID: 3875170340274333986}
   m_MinScale: 0.5
   m_MaxScale: 3
   m_FaceUser: 0
@@ -1031,7 +1022,6 @@ MonoBehaviour:
   m_EditorClassIdentifier: KomariAR.Runtime::KomariAR.FistGrab.WindowShatter
   m_Window: {fileID: 5654211005723140130}
   m_CanvasRect: {fileID: 3843604807355430605}
-  m_CloseButton: {fileID: 3682084591561009356}
   m_ShardMaterial: {fileID: 2100000, guid: f30e191060a757745918ae2034c7b305, type: 2}
   m_CanShatter: 1
   m_Columns: 5
@@ -1063,12 +1053,15 @@ MonoBehaviour:
   m_MinReleaseSpeedRatioOfPeak: 0.5
   m_MinReleaseSpeedRatioOfMinThrow: 0.6
   m_ThrowSpeedMultiplier: 1.2
+  m_WindowSpeedMultiplier: 1.5
   m_MinThrowSpeed: 1
   m_MaxThrowSpeed: 12
   m_AirDragPerSecond: 0.5
   m_Gravity: 6
   m_MinDownwardAngleForGravityDegrees: 20
-  m_MinShatterImpactSpeed: 1.5
+  m_MinShatterImpactSpeed: 0
+  m_ShatterHorizontalDistanceFromHead: 1.5
+  m_ShatterMinOutwardTravel: 0.2
   m_StopSpeed: 0.05
   m_MaxFlightDuration: 3
   m_MaxDistanceFromHead: 8
@@ -1242,7 +1235,7 @@ RectTransform:
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
-  m_Father: {fileID: 2183048648742130607}
+  m_Father: {fileID: 6284377938706171464}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 1, y: 1}
@@ -1277,7 +1270,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: 'Face me: OFF'
+  m_text: X
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
@@ -1304,8 +1297,8 @@ MonoBehaviour:
   m_faceColor:
     serializedVersion: 2
     rgba: 4294967295
-  m_fontSize: 20
-  m_fontSizeBase: 20
+  m_fontSize: 30
+  m_fontSizeBase: 30
   m_fontWeight: 400
   m_enableAutoSizing: 0
   m_fontSizeMin: 18
@@ -1494,7 +1487,7 @@ RectTransform:
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
-  - {fileID: 1663356661684180176}
+  - {fileID: 4928924220574674187}
   m_Father: {fileID: 3448046610823274701}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 1, y: 0.5}
