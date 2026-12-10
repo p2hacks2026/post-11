@@ -55,6 +55,8 @@ namespace KomariAR
         public const float DebugWindowDistanceMeters = 0.62f;
         public const float DebugWindowHeightOffsetMeters = 0f;
 
+        /// <summary>頬杖で相談を開くとき、相談の窓が視線からこの角度より外れていたら目の前に持ってくる。</summary>
+        const float k_ConsultOutOfViewDegrees = 35f;
         const float k_TrackingWaitSeconds = 3f;
         const float k_ReactionShowSeconds = 2f;
         const int k_JointCount = 26;
@@ -208,6 +210,7 @@ namespace KomariAR
                 outcome = "no_controller";
             else if (m_Gate.CanOpen(now, isIdle, consent))
             {
+                BringConsultWindowIntoView();
                 controller.OpenConsult();
                 outcome = "opened";
             }
@@ -240,6 +243,24 @@ namespace KomariAR
             if (m_Head == null && Camera.main != null)
                 m_Head = Camera.main.transform;
             return m_Head;
+        }
+
+        /// <summary>
+        /// ボタンと違い、頬杖では本人が相談の窓を見ているとは限らない。
+        /// 視線から大きく外れていたら、開く前に目の前（起動時と同じ位置）へ持ってくる。
+        /// </summary>
+        void BringConsultWindowIntoView()
+        {
+            var head = ResolveHead();
+            if (head == null || m_ConsultWindow == null)
+                return;
+
+            var toWindow = m_ConsultWindow.transform.position - head.position;
+            if (Vector3.Angle(head.forward, toWindow) <= k_ConsultOutOfViewDegrees)
+                return;
+
+            m_ConsultWindow.PlaceInFrontOfHead();
+            Debug.Log("[CheekRest] consult window moved into view");
         }
 
         void PlaceDebugWindowInFrontOfHead()
