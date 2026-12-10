@@ -1,11 +1,12 @@
+using KomariAR.Settings;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace KomariAR.FistGrab
 {
     /// <summary>
-    /// 投げた窓が床に当たったときに、破片を散らして FloatingWindow.Close() で閉じるコンポーネント。
-    /// 閉じるボタン（CloseButton）が無い、または非表示の窓は割らずに床の上で止める。
+    /// 投げた窓が床に当たった、または頭から 1.5 m の外へ出たときに、破片を散らして窓を閉じるコンポーネント。
+    /// 閉じ方は窓の種類で変える（相談の窓は隠す、ふつうの窓と Mac の画面は FloatingWindow.Close()、設定は SettingsMenu.Close()）。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class WindowShatter : MonoBehaviour
@@ -13,16 +14,11 @@ namespace KomariAR.FistGrab
         [Header("参照（ビルダーで設定済み）")]
         [SerializeField] FloatingWindow m_Window = null;
         [SerializeField] RectTransform m_CanvasRect = null;
-        [Tooltip("タイトルバーの閉じるボタン。非表示の窓（相談の窓・Mac 操作パネル等）は割らない")]
-        [SerializeField] GameObject m_CloseButton = null;
         [Tooltip("破片用の半透明マテリアルアセット（実行時に Shader.Find を使わない）")]
         [SerializeField] Material m_ShardMaterial = null;
 
         [Header("割れる設定")]
-        // 実行時の可否（canShatter）は m_CanShatter に加えて m_CloseButton.activeSelf も必ず見る。
-        // そのため CreateWindowShell 後に閉じるボタンを隠す ConsultWindow.prefab は、
-        // シリアライズ上の m_CanShatter が true でも実行時は割れない。
-        [Tooltip("オフにすると、この窓は床に投げても割れずに止まる（実際の可否は CloseButton の表示状態も合わせて判定する）")]
+        [Tooltip("オフにすると、この窓は投げても割れずに止まる")]
         [SerializeField] bool m_CanShatter = true;
         [Tooltip("横方向の分割数（既定 5 × 4 = 20 個の破片）")]
         [SerializeField, Range(2, 8)] int m_Columns = 5;
@@ -38,12 +34,8 @@ namespace KomariAR.FistGrab
 
         bool m_HasShattered;
 
-        /// <summary>
-        /// この窓が床衝突時に割れてよいかどうか。
-        /// 閉じるボタンがある（表示されている）窓だけを割る。
-        /// </summary>
-        public bool canShatter =>
-            m_CanShatter && !m_HasShattered && m_CloseButton != null && m_CloseButton.activeSelf;
+        /// <summary>この窓が投げられたときに割れてよいかどうか（閉じるボタンの有無は見ない）。</summary>
+        public bool canShatter => m_CanShatter && !m_HasShattered;
 
         /// <summary>割れない理由をログ出力用に返す。</summary>
         public string GetCannotShatterReason()
@@ -52,11 +44,13 @@ namespace KomariAR.FistGrab
                 return "既に割れ済み";
             if (!m_CanShatter)
                 return "割れない窓設定";
-            if (m_CloseButton == null)
-                return "閉じるボタンがない(未設定)";
-            if (!m_CloseButton.activeSelf)
-                return "閉じるボタンがない(非表示)";
             return "なし";
+        }
+
+        /// <summary>隠した窓を出し直したときに、また割れるよう状態を戻す。</summary>
+        public void ResetShattered()
+        {
+            m_HasShattered = false;
         }
 
         void Awake()
@@ -69,29 +63,57 @@ namespace KomariAR.FistGrab
                 if (canvas != null)
                     m_CanvasRect = canvas.transform as RectTransform;
             }
-            if (m_CloseButton == null)
-            {
-                var closeTransform = FindDescendant(transform, "CloseButton");
-                if (closeTransform != null)
-                    m_CloseButton = closeTransform.gameObject;
-            }
+        }
+
+        void OnEnable()
+        {
+            // 設定の窓は閉じると SetActive(false) になり、開き直すと OnEnable が呼ばれる。そのときにまた割れるよう戻す。
+            m_HasShattered = false;
         }
 
         /// <summary>
-        /// 窓を破片に割って散らし、既存の閉じる処理（FloatingWindow.Close）で閉じる。
+        /// 窓を破片に割って散らし、窓の種類に合った方法で閉じる。
         /// </summary>
         public void Shatter(Vector3 impactVelocity, float floorY)
         {
-            if (!canShatter || m_HasShattered)
+            if (!canShatter)
                 return;
             m_HasShattered = true;
 
             SpawnShatterEffect(impactVelocity, floorY);
+            var closedBy = CloseAfterShatter();
+            Debug.Log($"[KomariAR] WindowShatter 割れた: window={gameObject.name} closedBy={closedBy}");
+        }
 
+        /// <summary>窓の種類に合った方法で閉じ、使った方法の名前を返す（ログ用）。</summary>
+        string CloseAfterShatter()
+        {
+            // 相談の窓: 消さずに隠す（設定の「表示」ページから出し直せる）。FloatingWindow も持つので先に見る。
+            var recallable = GetComponent<RecallableWindow>();
+            if (recallable != null)
+            {
+                recallable.Hide();
+                return "RecallableWindow.Hide";
+            }
+
+            // ブラウザ・テキストの窓と Mac の画面: 閉じるボタンと同じ経路。
+            // Mac の画面は closed → MacDisplaySurface.OnWindowClosed → MacLink.OnWindowClosed に届く。
             if (m_Window != null)
+            {
                 m_Window.Close();
-            else
-                Destroy(gameObject);
+                return "FloatingWindow.Close";
+            }
+
+            // 設定の窓: 閉じるだけ（手首の輪からまた開ける）。
+            var settingsMenu = GetComponentInParent<SettingsMenu>(true);
+            if (settingsMenu != null)
+            {
+                settingsMenu.Close();
+                return "SettingsMenu.Close";
+            }
+
+            Destroy(gameObject);
+            return "Destroy";
         }
 
         void SpawnShatterEffect(Vector3 impactVelocity, float floorY)

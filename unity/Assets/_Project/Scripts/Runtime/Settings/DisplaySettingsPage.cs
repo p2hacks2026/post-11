@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using KomariAR.FistGrab;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -54,6 +55,7 @@ namespace KomariAR.Settings
 
             BuildModeSection(scroll.Content, font);
             BuildSpaceSection(scroll.Content, font);
+            BuildConsultWindowButton(scroll.Content, font);
 
             LayoutRebuilder.ForceRebuildLayoutImmediate(m_ContentRect);
             m_ScrollRect.verticalNormalizedPosition = 1f;
@@ -140,6 +142,37 @@ namespace KomariAR.Settings
                 font,
                 SettingsUiFactory.TextMuted);
             m_ModeUnavailableNotice.gameObject.SetActive(false);
+        }
+
+        void BuildConsultWindowButton(RectTransform content, TMP_FontAsset font)
+        {
+            var card = SettingsUiFactory.CreateCard("ConsultWindowSection", content, m_RoundedSprite, spacing: 14f);
+
+            // 相談の窓は投げて割ると隠れるだけなので、ここから正面に出し直す。
+            var (button, _) = SettingsUiFactory.CreateButton(
+                "ShowConsultWindowButton",
+                card,
+                m_RoundedSprite,
+                "相談の窓を出す",
+                25f,
+                font,
+                accent: false);
+            var buttonElement = button.gameObject.AddComponent<LayoutElement>();
+            buttonElement.minHeight = 92f;
+            buttonElement.preferredHeight = 92f;
+            button.onClick.AddListener(ShowConsultWindow);
+        }
+
+        static void ShowConsultWindow()
+        {
+            var consultWindow = FindFirstObjectByType<RecallableWindow>(FindObjectsInactive.Include);
+            if (consultWindow == null)
+            {
+                Debug.LogWarning("[KomariAR] DisplaySettingsPage: 相談の窓（RecallableWindow）が見つかりません。");
+                return;
+            }
+
+            consultWindow.ShowInFront();
         }
 
         void BuildSpaceSection(RectTransform content, TMP_FontAsset font)

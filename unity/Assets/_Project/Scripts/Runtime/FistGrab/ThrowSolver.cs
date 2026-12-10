@@ -21,6 +21,8 @@ namespace KomariAR.FistGrab
         public float gravity;
         public float minDownwardAngleForGravityDegrees;
         public float minShatterImpactSpeed;
+        public float shatterHorizontalDistanceFromHead;
+        public float shatterMinOutwardTravel;
         public float stopSpeed;
         public float maxFlightDuration;
         public float maxDistanceFromHead;
@@ -49,8 +51,13 @@ namespace KomariAR.FistGrab
             gravity = 6f,
             // 初速が水平より 20° 以上下向きのときだけ重力を掛ける（水平〜緩やかな移動は空中に浮かせて止める）。
             minDownwardAngleForGravityDegrees = 20f,
-            // 床衝突時の下向き速さが 1.5 m/s 以上なら割る。それ未満の弱い接触は誤破棄を防ぐため床の上で止める。
-            minShatterImpactSpeed = 1.5f,
+            // 投げた窓は床に当たれば速さを問わず割る（ユーザー指示。投げとみなす 1.0 m/s 未満では飛ばないので、普通の配置では割れない）。
+            minShatterImpactSpeed = 0f,
+            // 投げた窓が頭から水平に 1.5 m より外に出たら割る（ユーザー指示の「周囲 1.5m くらい」）。
+            shatterHorizontalDistanceFromHead = 1.5f,
+            // 光線で遠くの窓（すでに 1.5 m の外）を投げたときに、離した直後に割れないよう、
+            // 離した位置の水平距離より 0.2 m 以上外へ進んだときだけ距離で割る。
+            shatterMinOutwardTravel = 0.2f,
             // 0.05 m/s 未満になったら静止する。
             stopSpeed = 0.05f,
             // 3 秒経過したら必ず静止する。
@@ -70,6 +77,7 @@ namespace KomariAR.FistGrab
         Timeout = 2,
         MaxDistance = 3,
         HitFloor = 4,
+        LeftShatterRadius = 5,
     }
 
     /// <summary>
@@ -127,6 +135,7 @@ namespace KomariAR.FistGrab
         readonly List<PositionSample> m_Samples = new List<PositionSample>(32);
         ThrowSettings m_Settings;
         bool m_HasStepped;
+        float m_LaunchHorizontalDistance;
 
         public bool isFlying { get; private set; }
         public bool isGravityActive { get; private set; }
@@ -163,6 +172,8 @@ namespace KomariAR.FistGrab
             settings.gravity = Mathf.Max(0f, settings.gravity);
             settings.minDownwardAngleForGravityDegrees = Mathf.Clamp(settings.minDownwardAngleForGravityDegrees, 0f, 90f);
             settings.minShatterImpactSpeed = Mathf.Max(0f, settings.minShatterImpactSpeed);
+            settings.shatterHorizontalDistanceFromHead = Mathf.Max(0.3f, settings.shatterHorizontalDistanceFromHead);
+            settings.shatterMinOutwardTravel = Mathf.Max(0f, settings.shatterMinOutwardTravel);
             settings.stopSpeed = Mathf.Max(0f, settings.stopSpeed);
             settings.maxFlightDuration = Mathf.Max(0.05f, settings.maxFlightDuration);
             settings.maxDistanceFromHead = Mathf.Max(0.5f, settings.maxDistanceFromHead);
@@ -201,6 +212,29 @@ namespace KomariAR.FistGrab
             m_HasStepped = false;
             velocity = Vector3.zero;
             flightElapsed = 0f;
+        }
+
+        /// <summary>直近 velocitySampleWindowSeconds 内に残っている記録の点数を返す。</summary>
+        public int CountRecentSamples(float currentTime)
+        {
+            PruneOldSamples(currentTime);
+            return m_Samples.Count;
+        }
+
+        /// <summary>直近の記録の最初から最後までの時間幅 [秒] を返す（2 点未満なら 0）。</summary>
+        public float GetRecentSampleSpanSeconds(float currentTime)
+        {
+            PruneOldSamples(currentTime);
+            var count = m_Samples.Count;
+            return count < 2 ? 0f : m_Samples[count - 1].time - m_Samples[0].time;
+        }
+
+        /// <summary>別の ThrowSolver の記録で自分の記録を置き換える（手の記録が足りないときに窓の記録で投げるため）。</summary>
+        public void CopySamplesFrom(ThrowSolver source)
+        {
+            m_Samples.Clear();
+            if (source != null)
+                m_Samples.AddRange(source.m_Samples);
         }
 
         /// <summary>掴んでいる間の位置と時刻を記録する。</summary>
@@ -320,6 +354,14 @@ namespace KomariAR.FistGrab
         /// </summary>
         public bool TryLaunch(float releaseTime)
         {
+            return TryLaunch(releaseTime, m_Settings.throwSpeedMultiplier);
+        }
+
+        /// <summary>
+        /// 初速の倍率を指定して投げる。窓の位置の記録（XRI の平滑化で手より遅れる）から投げるときに大きめの倍率を使う。
+        /// </summary>
+        public bool TryLaunch(float releaseTime, float speedMultiplier)
+        {
             var peakVelocity = EstimatePeakVelocity(releaseTime);
             var tailVelocity = EstimateTailVelocity(releaseTime);
             m_Samples.Clear();
@@ -341,7 +383,7 @@ namespace KomariAR.FistGrab
                 return false;
             }
 
-            var launchVelocity = peakVelocity * m_Settings.throwSpeedMultiplier;
+            var launchVelocity = peakVelocity * Mathf.Max(0.1f, speedMultiplier);
             var launchSpeed = launchVelocity.magnitude;
             if (launchSpeed > m_Settings.maxThrowSpeed)
                 launchVelocity *= m_Settings.maxThrowSpeed / launchSpeed;
@@ -359,6 +401,7 @@ namespace KomariAR.FistGrab
         /// 飛行中の位置を deltaTime 分だけ進める。
         /// 窓の下端（nextPosition.y - bottomExtent）が floorY 以下になったら hitFloor = true で停止し、
         /// 下向き衝突速さが minShatterImpactSpeed 以上のときだけ shouldShatter = true にする。
+        /// 頭から水平に shatterHorizontalDistanceFromHead（1.5 m）より外へ出たら stopReason = LeftShatterRadius で割る。
         /// 投げた最初のフレームですでに床より下や 8 m の外にいる場合は、瞬間移動や即座の割れを防ぐためその判定を飛ばす。
         /// </summary>
         public ThrowStepResult Step(
@@ -373,6 +416,8 @@ namespace KomariAR.FistGrab
 
             var isFirstStep = !m_HasStepped;
             m_HasStepped = true;
+            if (isFirstStep)
+                m_LaunchHorizontalDistance = HorizontalDistance(currentPosition, headPosition);
 
             flightElapsed += deltaTime;
 
@@ -408,6 +453,17 @@ namespace KomariAR.FistGrab
                     ThrowStopReason.HitFloor);
             }
 
+            // 頭から水平に 1.5 m の外へ出たら割る。離した位置がすでに外なら、そこからさらに 0.2 m 外へ進んだときだけ割る。
+            var horizontalDistance = HorizontalDistance(nextPos, headPosition);
+            var shatterDistance = Mathf.Max(
+                m_Settings.shatterHorizontalDistanceFromHead,
+                m_LaunchHorizontalDistance + m_Settings.shatterMinOutwardTravel);
+            if (horizontalDistance > shatterDistance)
+            {
+                Stop();
+                return new ThrowStepResult(nextPos, false, false, true, 0f, stepVelocity, ThrowStopReason.LeftShatterRadius);
+            }
+
             // 頭から 8m より遠くには行かせない（最初から 8m 外だった 1 フレーム目の瞬間移動は避ける）。
             var fromHead = nextPos - headPosition;
             if (!skipMaxDistCheck && fromHead.sqrMagnitude >= maxDistSqr)
@@ -432,6 +488,13 @@ namespace KomariAR.FistGrab
             }
 
             return new ThrowStepResult(nextPos, true, false, false, 0f, stepVelocity, ThrowStopReason.None);
+        }
+
+        static float HorizontalDistance(Vector3 a, Vector3 b)
+        {
+            var dx = a.x - b.x;
+            var dz = a.z - b.z;
+            return Mathf.Sqrt(dx * dx + dz * dz);
         }
 
         bool TryComputeLinearRegressionVelocity(int startIndex, int endIndex, out Vector3 result)

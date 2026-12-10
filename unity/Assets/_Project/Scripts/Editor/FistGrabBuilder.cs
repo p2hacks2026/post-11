@@ -1,11 +1,14 @@
 using System.IO;
 using KomariAR.FistGrab;
+using KomariAR.Settings;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.XR.Interaction.Toolkit.Attachment;
 using UnityEngine.XR.Interaction.Toolkit.Inputs.Readers;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
+using UnityEngine.XR.Interaction.Toolkit.Transformers;
 
 namespace KomariAR.EditorTools
 {
@@ -19,6 +22,13 @@ namespace KomariAR.EditorTools
         public const string ShardMaterialPath = GeneratedFolder + "/WindowShatterShard.mat";
 
         const string k_UrpUnlitShaderName = "Universal Render Pipeline/Unlit";
+
+        // CreateWindowShell("ConsultWindow", ...) で作られる相談の窓の根の名前。割れたら消さずに隠す。
+        const string k_ConsultWindowRootName = "ConsultWindow";
+
+        // 設定の窓の当たり判定の厚み [m] と、キャンバス面より奥へずらす量 [m]（ほかの窓と同じ値。ボタンの上では UI が先に勝つ）。
+        const float k_PanelColliderDepthMeters = 0.01f;
+        const float k_PanelColliderOffsetMeters = 0.007f;
 
         /// <summary>
         /// XR Rig の左右ハンド用 Near-Far Interactor へグー掴み入力を設定し、
@@ -34,13 +44,13 @@ namespace KomariAR.EditorTools
                 Debug.LogWarning("[KomariAR] FistGrabBuilder: rig が null のため Near-Far Interactor の設定をスキップしました。");
 
             ConfigureWindowPrefabs(shardMaterial);
+            ConfigureSettingsPanel(shardMaterial);
         }
 
         /// <summary>
         /// CreateWindowShell で作ったウィンドウ土台へ WindowThrow / WindowShatter を付与する。
         /// シーン構築の後半で作られる ConsultWindow にも確実に組み込むために使用する。
-        /// ConsultWindow はこの呼び出しの後に CloseButton を非表示にするため、プレハブ上の m_CanShatter は
-        /// true のまま保存されるが、実行時は WindowShatter.canShatter が m_CloseButton.activeSelf を見て false になる。
+        /// 閉じるボタンの有無では割れるかを決めない（closeButton は呼び出し側との互換のために残している）。
         /// </summary>
         public static void AttachToWindowShell(
             GameObject root,
@@ -53,7 +63,7 @@ namespace KomariAR.EditorTools
                 return;
 
             var shardMaterial = EnsureShardMaterial();
-            AttachComponents(root, grab, window, canvasRect, closeButton, shardMaterial);
+            AttachComponents(root, grab, window, canvasRect, shardMaterial);
         }
 
         /// <summary>
@@ -192,10 +202,8 @@ namespace KomariAR.EditorTools
                     var window = contents.GetComponent<FloatingWindow>();
                     var canvas = contents.GetComponentInChildren<Canvas>(true);
                     var canvasRect = canvas != null ? canvas.transform as RectTransform : null;
-                    var closeTransform = FindChild(contents.transform, "CloseButton");
-                    var closeButton = closeTransform != null ? closeTransform.gameObject : null;
 
-                    AttachComponents(contents, grab, window, canvasRect, closeButton, shardMaterial);
+                    AttachComponents(contents, grab, window, canvasRect, shardMaterial);
                     PrefabUtility.SaveAsPrefabAsset(contents, path);
                 }
                 finally
@@ -210,7 +218,6 @@ namespace KomariAR.EditorTools
             XRGrabInteractable grab,
             FloatingWindow window,
             RectTransform canvasRect,
-            GameObject closeButton,
             Material shardMaterial)
         {
             if (grab == null)
@@ -228,14 +235,17 @@ namespace KomariAR.EditorTools
             if (shatter == null)
                 shatter = root.AddComponent<WindowShatter>();
 
-            var canShatter = closeButton != null && closeButton.activeSelf;
+            // 浮いている窓はすべて投げて割れる（閉じるボタンの有無は見ない）。
             var shatterSo = new SerializedObject(shatter);
             shatterSo.FindProperty("m_Window").objectReferenceValue = window;
             shatterSo.FindProperty("m_CanvasRect").objectReferenceValue = canvasRect;
-            shatterSo.FindProperty("m_CloseButton").objectReferenceValue = closeButton;
             shatterSo.FindProperty("m_ShardMaterial").objectReferenceValue = shardMaterial;
-            shatterSo.FindProperty("m_CanShatter").boolValue = canShatter;
+            shatterSo.FindProperty("m_CanShatter").boolValue = true;
             shatterSo.ApplyModifiedPropertiesWithoutUndo();
+
+            // 相談の窓は割れても消さずに隠し、設定の「表示」ページから出し直す。
+            if (root.name == k_ConsultWindowRootName && root.GetComponent<RecallableWindow>() == null)
+                root.AddComponent<RecallableWindow>();
 
             var windowThrow = root.GetComponent<WindowThrow>();
             if (windowThrow == null)
@@ -248,14 +258,64 @@ namespace KomariAR.EditorTools
             throwSo.ApplyModifiedPropertiesWithoutUndo();
         }
 
-        static Transform FindChild(Transform parent, string childName)
+        /// <summary>
+        /// 設定の窓（SettingsMenu の m_PanelRoot）を、ほかの窓と同じ組み合わせ
+        /// （kinematic Rigidbody・BoxCollider・XRGrabInteractable・WindowThrow・WindowShatter）でつかめるようにする。
+        /// SettingsBuilder.Build の後に呼ばれる前提（WindowPrototypeBuilder.BuildScene の順序）。
+        /// </summary>
+        static void ConfigureSettingsPanel(Material shardMaterial)
         {
-            foreach (var t in parent.GetComponentsInChildren<Transform>(true))
+            var menu = Object.FindFirstObjectByType<SettingsMenu>(FindObjectsInactive.Include);
+            var panelRoot = menu != null
+                ? new SerializedObject(menu).FindProperty("m_PanelRoot").objectReferenceValue as GameObject
+                : null;
+            var canvasRect = panelRoot != null ? panelRoot.transform as RectTransform : null;
+            if (canvasRect == null)
             {
-                if (t.name == childName)
-                    return t;
+                Debug.LogWarning("[KomariAR] FistGrabBuilder: 設定の窓（SettingsMenu.m_PanelRoot）が見つからないため、つかめるようにする設定をスキップしました。");
+                return;
             }
-            return null;
+
+            var body = panelRoot.GetComponent<Rigidbody>();
+            if (body == null)
+                body = panelRoot.AddComponent<Rigidbody>();
+            body.isKinematic = true;
+            body.useGravity = false;
+
+            // キャンバスのローカル単位で置くため、メートルの値をキャンバスの縮尺で割る。
+            var canvasScale = Mathf.Max(1e-6f, Mathf.Abs(canvasRect.localScale.z));
+            var box = panelRoot.GetComponent<BoxCollider>();
+            if (box == null)
+                box = panelRoot.AddComponent<BoxCollider>();
+            box.size = new Vector3(canvasRect.sizeDelta.x, canvasRect.sizeDelta.y, k_PanelColliderDepthMeters / canvasScale);
+            box.center = new Vector3(0f, 0f, k_PanelColliderOffsetMeters / canvasScale);
+
+            var transformer = panelRoot.GetComponent<XRGeneralGrabTransformer>();
+            if (transformer == null)
+                transformer = panelRoot.AddComponent<XRGeneralGrabTransformer>();
+            transformer.allowOneHandedScaling = false;
+            transformer.allowTwoHandedScaling = false;
+
+            var grab = panelRoot.GetComponent<XRGrabInteractable>();
+            if (grab == null)
+                grab = panelRoot.AddComponent<XRGrabInteractable>();
+            grab.selectMode = InteractableSelectMode.Multiple;
+            grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
+            grab.useDynamicAttach = true;
+            grab.matchAttachPosition = true;
+            grab.matchAttachRotation = true;
+            grab.snapToColliderVolume = false;
+            grab.farAttachMode = InteractableFarAttachMode.Far;
+            grab.trackPosition = true;
+            grab.trackRotation = true;
+            grab.trackScale = false;
+            grab.throwOnDetach = false;
+            grab.smoothPosition = true;
+            grab.smoothRotation = true;
+            grab.addDefaultGrabTransformers = false;
+
+            AttachComponents(panelRoot, grab, null, canvasRect, shardMaterial);
+            EditorUtility.SetDirty(panelRoot);
         }
 
         static void EnsureFolder(string folder)

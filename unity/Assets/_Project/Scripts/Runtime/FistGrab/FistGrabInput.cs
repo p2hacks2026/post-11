@@ -32,7 +32,7 @@ namespace KomariAR.FistGrab
         [Tooltip("掴んでいる間に手の追跡喪失や関節取得失敗が起きても、この秒数までは掴みを維持する（PICO の指遮蔽による一瞬の欠け対策）")]
         [SerializeField, Min(0f)] float m_TrackingLossGraceSeconds = 0.15f;
 
-        [Tooltip("追跡が復帰した直後に、位置飛びを投げ速度へ混ぜないよう履歴から外すフレーム数")]
+        [Tooltip("手の追跡（hand.isTracked）が復帰した直後に、位置飛びを投げ速度へ混ぜないよう記録しないフレーム数")]
         [SerializeField, Min(0)] int m_TrackingRecoverySkipFrames = 4;
 
         static readonly List<XRHandSubsystem> s_Subsystems = new List<XRHandSubsystem>();
@@ -43,8 +43,9 @@ namespace KomariAR.FistGrab
         bool m_IsPerformed;
         bool m_WasPerformedThisFrame;
         bool m_WasCompletedThisFrame;
-        bool m_WasTrackingLost;
-        float m_TrackingLostStartTime;
+        bool m_WasHandLost;
+        bool m_WasSampleMissing;
+        float m_SampleMissingStartTime;
         int m_RecoveryFramesRemaining;
         bool m_WasUiPressDuringFist;
 
@@ -52,10 +53,38 @@ namespace KomariAR.FistGrab
         public float lastMaxNormalizedDistance => m_Detector.lastMaxNormalizedDistance;
 
         /// <summary>
-        /// 現在追跡が途切れているか、または追跡復帰直後の数フレーム内かどうか。
-        /// WindowThrow が追跡復帰時の位置飛びを投げ速度に使わないために参照する。
+        /// 手そのものの追跡（hand.isTracked）が途切れているか、または復帰直後の数フレーム内かどうか。
+        /// グーで指先が隠れて関節が欠けるだけでは真にしない（欠けるたびに投げの記録を止めないため）。
+        /// WindowThrow はこの間だけ記録を飛ばす（それまでの記録は捨てない）。
         /// </summary>
-        public bool isTrackingUnstableForThrow => m_WasTrackingLost || m_RecoveryFramesRemaining > 0;
+        public bool isTrackingUnstableForThrow => m_WasHandLost || m_RecoveryFramesRemaining > 0;
+
+        /// <summary>
+        /// 手のひら（取れなければ手首）の関節の位置をワールド座標で返す。投げの速度の元にする。
+        /// XR Hands の関節はカメラと同じ追跡空間の値なので、カメラの親（Camera Offset）で変換する。
+        /// Near-Far Interactor の Transform はリグによって手と一緒に動かないことがあるため使わない。
+        /// </summary>
+        public bool TryGetPalmWorldPosition(out Vector3 position)
+        {
+            position = default;
+            if (m_Subsystem == null || !m_Subsystem.running || m_WasHandLost)
+                return false;
+
+            var hand = m_Handedness == InteractorHandedness.Left ? m_Subsystem.leftHand : m_Subsystem.rightHand;
+            if (!hand.isTracked)
+                return false;
+
+            if (!hand.GetJoint(XRHandJointID.Palm).TryGetPose(out var pose) &&
+                !hand.GetJoint(XRHandJointID.Wrist).TryGetPose(out pose))
+            {
+                return false;
+            }
+
+            var cam = Camera.main;
+            var trackingSpace = cam != null ? cam.transform.parent : null;
+            position = trackingSpace != null ? trackingSpace.TransformPoint(pose.position) : pose.position;
+            return true;
+        }
 
         void Awake()
         {
@@ -76,7 +105,8 @@ namespace KomariAR.FistGrab
             m_IsPerformed = false;
             m_WasPerformedThisFrame = false;
             m_WasCompletedThisFrame = false;
-            m_WasTrackingLost = false;
+            m_WasHandLost = false;
+            m_WasSampleMissing = false;
             m_RecoveryFramesRemaining = 0;
             m_WasUiPressDuringFist = false;
             m_Subsystem = null;
@@ -120,41 +150,58 @@ namespace KomariAR.FistGrab
             if (m_Subsystem == null || !m_Subsystem.running)
                 FindRunningSubsystem();
 
+            var isHandTracked = false;
             var hasValidSample = false;
             FistHandSample sample = default;
             if (m_Subsystem != null && m_Subsystem.running)
             {
                 var hand = m_Handedness == InteractorHandedness.Left ? m_Subsystem.leftHand : m_Subsystem.rightHand;
-                hasValidSample = hand.isTracked && TryBuildSample(hand, out sample);
+                isHandTracked = hand.isTracked;
+                hasValidSample = isHandTracked && TryBuildSample(hand, out sample);
             }
+
+            UpdateHandTrackingState(isHandTracked);
 
             if (!hasValidSample)
             {
-                if (!m_WasTrackingLost)
+                if (!m_WasSampleMissing)
                 {
-                    m_WasTrackingLost = true;
-                    m_TrackingLostStartTime = Time.unscaledTime;
+                    m_WasSampleMissing = true;
+                    m_SampleMissingStartTime = Time.unscaledTime;
                 }
 
                 // 掴んでいる間は一定時間だけ前の判定を保ち、一瞬の指遮蔽で離れないようにする。
-                if (m_IsPerformed && Time.unscaledTime - m_TrackingLostStartTime <= m_TrackingLossGraceSeconds)
+                if (m_IsPerformed && Time.unscaledTime - m_SampleMissingStartTime <= m_TrackingLossGraceSeconds)
                     return true;
 
                 m_Detector.Reset();
                 return false;
             }
 
-            if (m_WasTrackingLost)
+            m_WasSampleMissing = false;
+            return m_Detector.Evaluate(in sample);
+        }
+
+        /// <summary>
+        /// 手そのものの追跡の喪失と復帰を記録する。指先の関節が欠けるだけでは喪失にしない。
+        /// </summary>
+        void UpdateHandTrackingState(bool isHandTracked)
+        {
+            if (!isHandTracked)
             {
-                m_WasTrackingLost = false;
+                m_WasHandLost = true;
+                return;
+            }
+
+            if (m_WasHandLost)
+            {
+                m_WasHandLost = false;
                 m_RecoveryFramesRemaining = m_TrackingRecoverySkipFrames;
             }
             else if (m_RecoveryFramesRemaining > 0)
             {
                 m_RecoveryFramesRemaining--;
             }
-
-            return m_Detector.Evaluate(in sample);
         }
 
         void LogUiPressOverlapIfNeeded()

@@ -1,0 +1,72 @@
+using UnityEngine;
+using UnityEngine.XR.Interaction.Toolkit.Interactables;
+
+namespace KomariAR.FistGrab
+{
+    /// <summary>
+    /// 投げて割れたときに消さずに隠し、設定から正面へ出し直せる窓（相談の窓）に付ける部品。
+    /// GameObject を SetActive(false) にすると窓のスクリプト（独り言の記録など）まで止まるため、
+    /// 見た目（Canvas）・当たり判定・つかみだけを無効にして隠す。
+    /// </summary>
+    [DisallowMultipleComponent]
+    public sealed class RecallableWindow : MonoBehaviour
+    {
+        [Header("出し直すときの配置")]
+        [Tooltip("配置の基準になる頭（カメラ）。空なら Camera.main を使う")]
+        [SerializeField] Transform m_Head = null;
+        [Tooltip("頭から窓までの水平距離 [m]")]
+        [SerializeField, Min(0.2f)] float m_ShowDistance = 0.8f;
+        [Tooltip("目線からの高さのずれ [m]。マイナスで目線より少し下")]
+        [SerializeField] float m_ShowHeightOffset = -0.1f;
+
+        /// <summary>窓を隠す（割れたときに WindowShatter から呼ばれる）。</summary>
+        public void Hide()
+        {
+            SetVisible(false);
+            Debug.Log($"[KomariAR] RecallableWindow 隠した: window={gameObject.name}");
+        }
+
+        /// <summary>頭の正面へ置き直して表示する（設定の「表示」ページのボタンから呼ばれる）。</summary>
+        public void ShowInFront()
+        {
+            PlaceInFrontOfHead();
+            SetVisible(true);
+            Debug.Log($"[KomariAR] RecallableWindow 出し直した: window={gameObject.name}");
+        }
+
+        void SetVisible(bool visible)
+        {
+            foreach (var canvas in GetComponentsInChildren<Canvas>(true))
+                canvas.enabled = visible;
+            foreach (var hitCollider in GetComponentsInChildren<Collider>(true))
+                hitCollider.enabled = visible;
+
+            var grab = GetComponent<XRGrabInteractable>();
+            if (grab != null)
+                grab.enabled = visible;
+
+            // 割れた状態を戻し、次にまた投げて割れるようにする。
+            var shatter = GetComponent<WindowShatter>();
+            if (visible && shatter != null)
+                shatter.ResetShattered();
+        }
+
+        void PlaceInFrontOfHead()
+        {
+            if (m_Head == null && Camera.main != null)
+                m_Head = Camera.main.transform;
+            if (m_Head == null)
+                return;
+
+            // 上下の視線に引きずられないよう水平方向の正面だけを使う。
+            var flatForward = Vector3.ProjectOnPlane(m_Head.forward, Vector3.up);
+            if (flatForward.sqrMagnitude < 1e-6f)
+                flatForward = Vector3.forward;
+            flatForward.Normalize();
+
+            var position = m_Head.position + flatForward * m_ShowDistance + Vector3.up * m_ShowHeightOffset;
+            // World Space Canvas は +Z が奥。読める向きにするには「頭→窓」方向を forward にする。
+            transform.SetPositionAndRotation(position, Quaternion.LookRotation(flatForward, Vector3.up));
+        }
+    }
+}

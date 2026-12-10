@@ -202,8 +202,11 @@ namespace KomariAR.Tests.Editor
         [Test]
         public void ThrowSolver_HorizontalThrow_WithDefaultSettings_DoesNotFall()
         {
-            var solver = new ThrowSolver();
-            // 既定値（重力 6 m/s²、下向き角度しきい値 20°）のまま水平に 1.5 m/s で投げる。
+            // 重力の既定値（6 m/s²、下向き角度しきい値 20°）のまま水平に 1.5 m/s で投げる。
+            // 落ちないことだけを確かめるため、1.5 m の外で割れる判定は遠くへ外す。
+            var settings = ThrowSettings.CreateDefault();
+            settings.shatterHorizontalDistanceFromHead = 100f;
+            var solver = new ThrowSolver(settings);
             RecordConstantVelocity(solver, new Vector3(0f, 1.2f, 0f), new Vector3(0f, 0f, 1.5f), startTime: 0.00f, sampleCount: 5, dt: 0.015f);
 
             Assert.That(solver.TryLaunch(0.06f), Is.True);
@@ -227,7 +230,7 @@ namespace KomariAR.Tests.Editor
         }
 
         [Test]
-        public void ThrowSolver_DownwardThrow_StrongImpactShatters_WeakImpactStopsOnFloor()
+        public void ThrowSolver_DownwardThrow_StrongAndWeakImpactBothShatter()
         {
             // 1. 強く下向き（60° 下、2.0 m/s）に投げた場合: 重力が掛かり、1.5 m/s 以上で床に当たって割れる。
             var strongSolver = new ThrowSolver();
@@ -256,7 +259,7 @@ namespace KomariAR.Tests.Editor
             Assert.That(strongHit.impactDownwardSpeed, Is.GreaterThanOrEqualTo(1.5f));
             Assert.That(pos.y, Is.EqualTo(floorY + bottomExtent).Within(1e-4f));
 
-            // 2. 弱く下向き（25° 下、1.05 m/s）に床のすぐ上から当てた場合: 床に届くが 1.5 m/s 未満なので割れずに止まる。
+            // 2. 弱く下向き（25° 下、1.05 m/s）に床のすぐ上から当てた場合: 投げた窓は床に当たれば速さを問わず割れる。
             var weakSolver = new ThrowSolver();
             var weakDir = new Vector3(0f, -Mathf.Sin(25f * Mathf.Deg2Rad), Mathf.Cos(25f * Mathf.Deg2Rad));
             RecordConstantVelocity(weakSolver, new Vector3(0f, 0.22f, 0f), weakDir * 1.05f, startTime: 0.00f, sampleCount: 5, dt: 0.015f);
@@ -276,7 +279,7 @@ namespace KomariAR.Tests.Editor
             }
 
             Assert.That(weakHit.hitFloor, Is.True);
-            Assert.That(weakHit.shouldShatter, Is.False);
+            Assert.That(weakHit.shouldShatter, Is.True);
             Assert.That(weakHit.impactDownwardSpeed, Is.LessThan(1.5f));
             Assert.That(weakSolver.isFlying, Is.False);
             Assert.That(weakPos.y, Is.EqualTo(floorY + bottomExtent).Within(1e-4f));
@@ -301,6 +304,7 @@ namespace KomariAR.Tests.Editor
         {
             var settings = ThrowSettings.CreateDefault();
             settings.maxDistanceFromHead = 100f;
+            settings.shatterHorizontalDistanceFromHead = 100f;
             var solver = new ThrowSolver(settings);
 
             RecordConstantVelocity(solver, Vector3.zero, new Vector3(0f, 0f, 2.0f), startTime: 0.00f, sampleCount: 5, dt: 0.015f);

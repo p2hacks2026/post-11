@@ -9,7 +9,9 @@ namespace KomariAR.FistGrab
 {
     /// <summary>
     /// 窓を掴んで素早く離したときに慣性で飛ばし、空気抵抗と下向き投げ時の重力で減速・静止させるコンポーネント。
-    /// 速度は遠近にかかわらずインタラクター自身の Transform（手の位置）から求める（光線の先にあるアタッチ姿勢は使わない）。
+    /// 速度は遠近にかかわらず手のひらの関節の位置（FistGrabInput）から求める（光線の先にあるアタッチ姿勢は使わない）。
+    /// 手の記録が 2 点未満のときは、掴んでいる間の窓の位置の記録から求める。
+    /// 投げた窓が床に当たるか、頭から水平に 1.5 m の外へ出たら WindowShatter で割る。
     /// 回転は付けず kinematic のまま transform.position のみを動かす。
     /// </summary>
     [DisallowMultipleComponent]
@@ -36,8 +38,10 @@ namespace KomariAR.FistGrab
         [SerializeField, Range(0f, 1f)] float m_MinReleaseSpeedRatioOfPeak = 0.5f;
         [Tooltip("離す直前の速さが最小投げ速さのこの倍率以上あるときだけ投げる（既定 0.6）")]
         [SerializeField, Range(0f, 1f)] float m_MinReleaseSpeedRatioOfMinThrow = 0.6f;
-        [Tooltip("インタラクター（手）の位置から求めた初速への倍率（窓の平滑化遅れがないため控えめな 1.2 倍）")]
+        [Tooltip("手の位置から求めた初速への倍率（窓の平滑化遅れがないため控えめな 1.2 倍）")]
         [SerializeField, Min(0.1f)] float m_ThrowSpeedMultiplier = 1.2f;
+        [Tooltip("手の記録が足りず窓の位置から求めた初速への倍率（XRI の smoothPosition で窓が手より遅れるため 98e0bf3 より前と同じ 1.5 倍）")]
+        [SerializeField, Min(0.1f)] float m_WindowSpeedMultiplier = 1.5f;
         [Tooltip("この生速度 [m/s] 未満なら投げず、その場に止める（普通の移動・配置で飛ばないよう 1.0 m/s）")]
         [SerializeField, Min(0f)] float m_MinThrowSpeed = 1.0f;
         [Tooltip("トラッキング飛びによる極端な速度を防ぐ上限 [m/s]")]
@@ -48,8 +52,12 @@ namespace KomariAR.FistGrab
         [SerializeField, Min(0f)] float m_Gravity = 6f;
         [Tooltip("重力を有効にする下向き角度の下限 [度]（水平より 20° 以上下向きに投げたときだけ重力有効、それ以外は空中で止まる）")]
         [SerializeField, Range(0f, 85f)] float m_MinDownwardAngleForGravityDegrees = 20f;
-        [Tooltip("床衝突時に割るために必要な下向きの速さ [m/s]（1.5 m/s 未満の弱い接触は誤破棄を防ぐため床の上で止める）")]
-        [SerializeField, Min(0f)] float m_MinShatterImpactSpeed = 1.5f;
+        [Tooltip("床衝突時に割るために必要な下向きの速さ [m/s]（既定 0: 投げた窓は床に当たれば速さを問わず割る）")]
+        [SerializeField, Min(0f)] float m_MinShatterImpactSpeed = 0f;
+        [Tooltip("投げた窓が頭からこの水平距離 [m] より外へ出たら割る（ユーザー指示の「周囲 1.5m くらい」）")]
+        [SerializeField, Min(0.3f)] float m_ShatterHorizontalDistanceFromHead = 1.5f;
+        [Tooltip("離した位置がすでに上の距離より外のとき、そこからこの距離 [m] だけ外へ進んだら割る（離した直後に割れないように）")]
+        [SerializeField, Min(0f)] float m_ShatterMinOutwardTravel = 0.2f;
         [Tooltip("この速さ [m/s] 未満になったら止める")]
         [SerializeField, Min(0f)] float m_StopSpeed = 0.05f;
         [Tooltip("最大飛行時間 [秒]（これを超えたら必ず止める）")]
@@ -67,13 +75,20 @@ namespace KomariAR.FistGrab
 
         const float k_XrOriginSearchIntervalSeconds = 1f;
 
+        // 「手の位置が全く動いていない」とみなす速さ [m/s]。実際の手は揺れで必ずこれより速い。
+        const float k_StaticHandSpeed = 0.001f;
+
         readonly ThrowSolver m_Solver = new ThrowSolver();
+        // 掴んでいる間の窓の位置の記録（手の記録が足りないときの予備）。飛行には使わない。
+        readonly ThrowSolver m_WindowSampler = new ThrowSolver();
         XROrigin m_XrOrigin;
         float m_NextXrOriginSearchTime = float.NegativeInfinity;
         BoxCollider m_BoxCollider;
         IXRSelectInteractor m_ActiveInteractor;
         Transform m_TrackedInteractorTransform;
         FistGrabInput m_ActiveFistInput;
+        int m_SkippedHandFrames;
+        int m_ClearedHandSampleCount;
 
         public bool isFlying => m_Solver.isFlying;
         public Vector3 currentVelocity => m_Solver.velocity;
@@ -119,6 +134,7 @@ namespace KomariAR.FistGrab
             }
             ClearActiveInteractor();
             m_Solver.CancelAndBeginGrab();
+            m_WindowSampler.CancelAndBeginGrab();
         }
 
         void Update()
@@ -146,8 +162,8 @@ namespace KomariAR.FistGrab
                 Debug.Log(
                     $"[KomariAR] WindowThrow 停止: window={gameObject.name} reason={FormatStopReason(result.stopReason)} bottomY={bottomY:F2} floorY={floorY:F2}");
 
-                if (result.hitFloor)
-                    HandleFloorImpact(result, floorY);
+                if (result.hitFloor || result.shouldShatter)
+                    HandleShatterCandidate(result, floorY);
             }
         }
 
@@ -156,22 +172,37 @@ namespace KomariAR.FistGrab
             if (m_Grab == null || !m_Grab.isSelected)
                 return;
 
-            // 追跡喪失中・復帰直後の数フレームは位置飛びが混ざるため履歴をクリアして記録しない。
-            if (IsTrackingUnstable())
-            {
-                m_Solver.ClearSamples();
-                return;
-            }
-
-            m_Solver.RecordSample(GetTrackedHandPosition(), Time.unscaledTime);
+            var now = Time.unscaledTime;
+            m_WindowSampler.RecordSample(transform.position, now);
+            TryRecordHandSample(now);
         }
 
         void OnSelectEntered(SelectEnterEventArgs args)
         {
             BindInteractor(args.interactorObject);
             m_Solver.CancelAndBeginGrab();
-            if (!IsTrackingUnstable())
-                m_Solver.RecordSample(GetTrackedHandPosition(), Time.unscaledTime);
+            m_WindowSampler.CancelAndBeginGrab();
+            m_SkippedHandFrames = 0;
+            m_ClearedHandSampleCount = 0;
+
+            var now = Time.unscaledTime;
+            m_WindowSampler.RecordSample(transform.position, now);
+            TryRecordHandSample(now);
+        }
+
+        /// <summary>
+        /// 手の位置を 1 点記録する。手そのものの追跡が切れている間と復帰直後の数フレームは記録しない
+        /// （位置飛びを混ぜないため）。それまでの記録は捨てない。
+        /// </summary>
+        void TryRecordHandSample(float now)
+        {
+            if (IsTrackingUnstable() || !TryGetTrackedHandPosition(out var handPosition))
+            {
+                m_SkippedHandFrames++;
+                return;
+            }
+
+            m_Solver.RecordSample(handPosition, now);
         }
 
         void OnSelectExited(SelectExitEventArgs args)
@@ -182,9 +213,10 @@ namespace KomariAR.FistGrab
                 var remaining = m_Grab.interactorsSelecting;
                 if (remaining.Count > 0)
                     BindInteractor(remaining[remaining.Count - 1]);
+                // 別の手の位置と混ざると速度が跳ねるため、手の記録だけはここで捨てる。
                 m_Solver.ClearSamples();
-                if (!IsTrackingUnstable())
-                    m_Solver.RecordSample(GetTrackedHandPosition(), Time.unscaledTime);
+                m_ClearedHandSampleCount++;
+                TryRecordHandSample(Time.unscaledTime);
                 return;
             }
 
@@ -196,55 +228,68 @@ namespace KomariAR.FistGrab
             if (args.isCanceled)
             {
                 m_Solver.CancelRelease();
+                m_WindowSampler.CancelRelease();
                 Debug.Log(
-                    $"[KomariAR] WindowThrow 離し: window={gameObject.name} canceled=True handSpeed=0.00m/s launchSpeed=0.00m/s downAngle=0.0deg gravity=False launched=False floorY={floorY:F2} floorSource={floorSource}");
+                    $"[KomariAR] WindowThrow 離し: window={gameObject.name} canceled=True peakSpeed=0.00m/s launchSpeed=0.00m/s downAngle=0.0deg gravity=False launched=False floorY={floorY:F2} floorSource={floorSource}");
                 return;
             }
 
-            var launched = m_Solver.TryLaunch(Time.unscaledTime);
-            var rawSpeed = m_Solver.lastEstimatedPeakVelocity.magnitude;
+            var now = Time.unscaledTime;
+            var handSampleCount = m_Solver.CountRecentSamples(now);
+            var handSpanSeconds = m_Solver.GetRecentSampleSpanSeconds(now);
+            var windowSampleCount = m_WindowSampler.CountRecentSamples(now);
+            var windowSpanSeconds = m_WindowSampler.GetRecentSampleSpanSeconds(now);
+
+            // 手の記録が 2 点未満、または手の位置が全く動いていない（元の Transform が手に付いて動いていない）ときは、
+            // 掴んでいる間の窓の位置の記録から投げる。
+            var useWindowSamples = windowSampleCount >= 2 &&
+                (handSampleCount < 2 || m_Solver.EstimatePeakVelocity(now).magnitude < k_StaticHandSpeed);
+            if (useWindowSamples)
+                m_Solver.CopySamplesFrom(m_WindowSampler);
+            m_WindowSampler.ClearSamples();
+
+            var speedMultiplier = useWindowSamples ? m_WindowSpeedMultiplier : m_ThrowSpeedMultiplier;
+            var launched = m_Solver.TryLaunch(now, speedMultiplier);
+            var peakSpeed = m_Solver.lastEstimatedPeakVelocity.magnitude;
             var launchSpeed = m_Solver.lastLaunchVelocity.magnitude;
             var downAngle = m_Solver.lastLaunchDownwardAngleDegrees;
             var gravityActive = m_Solver.isGravityActive;
+            var source = useWindowSamples ? "window" : "hand";
 
             Debug.Log(
-                $"[KomariAR] WindowThrow 離し: window={gameObject.name} handSpeed={rawSpeed:F2}m/s launchSpeed={launchSpeed:F2}m/s downAngle={downAngle:F1}deg gravity={gravityActive} launched={launched} floorY={floorY:F2} floorSource={floorSource}");
+                $"[KomariAR] WindowThrow 離し: window={gameObject.name} source={source} peakSpeed={peakSpeed:F2}m/s launchSpeed={launchSpeed:F2}m/s downAngle={downAngle:F1}deg gravity={gravityActive} launched={launched} " +
+                $"handSamples={handSampleCount} handSpan={handSpanSeconds * 1000f:F0}ms windowSamples={windowSampleCount} windowSpan={windowSpanSeconds * 1000f:F0}ms " +
+                $"skippedHandFrames={m_SkippedHandFrames} clearedHandSamples={m_ClearedHandSampleCount} floorY={floorY:F2} floorSource={floorSource}");
         }
 
-        void HandleFloorImpact(ThrowStepResult result, float floorY)
+        /// <summary>床に当たった、または 1.5 m の外へ出たときに、割れるなら割る。</summary>
+        void HandleShatterCandidate(ThrowStepResult result, float floorY)
         {
+            var trigger = result.stopReason == ThrowStopReason.LeftShatterRadius
+                ? $"{m_ShatterHorizontalDistanceFromHead:F1}m外"
+                : "床";
             var impactSpeed = result.impactDownwardSpeed;
+            string reason = null;
             if (!result.shouldShatter)
-            {
-                Debug.Log(
-                    $"[KomariAR] WindowThrow 床衝突: window={gameObject.name} impactSpeed={impactSpeed:F2}m/s shattered=False reason=衝突速度不足(<{m_MinShatterImpactSpeed:F2}m/s)");
-                return;
-            }
+                reason = $"衝突速度不足(<{m_MinShatterImpactSpeed:F2}m/s)";
+            else if (m_Shatter == null)
+                reason = "WindowShatter未設定";
+            else if (!m_Shatter.canShatter)
+                reason = m_Shatter.GetCannotShatterReason();
 
-            if (m_Shatter == null)
-            {
-                Debug.Log(
-                    $"[KomariAR] WindowThrow 床衝突: window={gameObject.name} impactSpeed={impactSpeed:F2}m/s shattered=False reason=WindowShatter未設定");
-                return;
-            }
-
-            if (!m_Shatter.canShatter)
-            {
-                Debug.Log(
-                    $"[KomariAR] WindowThrow 床衝突: window={gameObject.name} impactSpeed={impactSpeed:F2}m/s shattered=False reason={m_Shatter.GetCannotShatterReason()}");
-                return;
-            }
-
+            var shattered = reason == null;
             Debug.Log(
-                $"[KomariAR] WindowThrow 床衝突: window={gameObject.name} impactSpeed={impactSpeed:F2}m/s shattered=True reason=なし");
-            m_Shatter.Shatter(result.velocityAtStep, floorY);
+                $"[KomariAR] WindowThrow 割れ判定: window={gameObject.name} trigger={trigger} impactSpeed={impactSpeed:F2}m/s shattered={shattered} reason={reason ?? "なし"}");
+            if (shattered)
+                m_Shatter.Shatter(result.velocityAtStep, floorY);
         }
 
         void BindInteractor(IXRSelectInteractor interactor)
         {
             m_ActiveInteractor = interactor;
             // 遠くの窓を光線で掴んだときのアタッチ姿勢は光線の先にあるため、手首の回転で速度が跳ねないよう
-            // 遠近にかかわらずインタラクター自身（手）の Transform を使う。
+            // 遠近にかかわらず手の位置を使う。FistGrabInput があれば手のひらの関節、無ければ（シミュレータ等）
+            // インタラクター自身の Transform を使う。
             m_TrackedInteractorTransform = interactor?.transform;
             m_ActiveFistInput = interactor is Component component ? component.GetComponent<FistGrabInput>() : null;
         }
@@ -256,11 +301,15 @@ namespace KomariAR.FistGrab
             m_ActiveFistInput = null;
         }
 
-        Vector3 GetTrackedHandPosition()
+        bool TryGetTrackedHandPosition(out Vector3 position)
         {
+            if (m_ActiveFistInput != null)
+                return m_ActiveFistInput.TryGetPalmWorldPosition(out position);
+
             if (m_TrackedInteractorTransform == null && m_ActiveInteractor != null)
                 m_TrackedInteractorTransform = m_ActiveInteractor.transform;
-            return m_TrackedInteractorTransform != null ? m_TrackedInteractorTransform.position : transform.position;
+            position = m_TrackedInteractorTransform != null ? m_TrackedInteractorTransform.position : default;
+            return m_TrackedInteractorTransform != null;
         }
 
         bool IsTrackingUnstable()
@@ -270,7 +319,7 @@ namespace KomariAR.FistGrab
 
         void ApplySettings()
         {
-            m_Solver.Configure(new ThrowSettings
+            var settings = new ThrowSettings
             {
                 velocitySampleWindowSeconds = m_VelocitySampleWindowSeconds,
                 minVelocitySegmentSeconds = m_MinVelocitySegmentSeconds,
@@ -285,10 +334,14 @@ namespace KomariAR.FistGrab
                 gravity = m_Gravity,
                 minDownwardAngleForGravityDegrees = m_MinDownwardAngleForGravityDegrees,
                 minShatterImpactSpeed = m_MinShatterImpactSpeed,
+                shatterHorizontalDistanceFromHead = m_ShatterHorizontalDistanceFromHead,
+                shatterMinOutwardTravel = m_ShatterMinOutwardTravel,
                 stopSpeed = m_StopSpeed,
                 maxFlightDuration = m_MaxFlightDuration,
                 maxDistanceFromHead = m_MaxDistanceFromHead,
-            });
+            };
+            m_Solver.Configure(settings);
+            m_WindowSampler.Configure(settings);
         }
 
         Vector3 ResolveHeadPosition()
@@ -355,6 +408,7 @@ namespace KomariAR.FistGrab
                 case ThrowStopReason.Timeout: return "3秒";
                 case ThrowStopReason.MaxDistance: return "8m";
                 case ThrowStopReason.HitFloor: return "床に当たった";
+                case ThrowStopReason.LeftShatterRadius: return "1.5m外に出た";
                 default: return reason.ToString();
             }
         }
