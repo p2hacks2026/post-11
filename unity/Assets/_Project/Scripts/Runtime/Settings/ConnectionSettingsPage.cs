@@ -312,7 +312,8 @@ namespace KomariAR.Settings
                 s_Http ??= new HttpClient { Timeout = TimeSpan.FromSeconds(m_HealthTimeoutSeconds) };
                 var json = await s_Http.GetStringAsync(k_HealthUrl).ConfigureAwait(false);
                 var health = JsonUtility.FromJson<HealthResponse>(json);
-                return health != null && health.status == "ok" ? health : null;
+                // モデルの読み込み中（loading）も PC にはつながっているので、そのまま models を見せる。
+                return health != null && (health.status == "ok" || health.status == "loading") ? health : null;
             }
             catch (Exception)
             {
