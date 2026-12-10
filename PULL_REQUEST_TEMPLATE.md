@@ -52,4 +52,4 @@ Closes: #
 - [ ] 製品コード 2,000 行以内、または分けなかった理由を記載した（数え方は GITHUB_RULES.md §3）
 - [ ] 仕様・ドキュメントへの影響を同じ PR で更新した
 
-<!-- Stacked Diffs の場合: base: #（先行PR） / next: #（後続PR） -->
+<!-- base は main。PR を積み上げない（GITHUB_RULES.md §1） -->

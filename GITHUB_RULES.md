@@ -18,18 +18,21 @@ refactor/audio-engine-split    chore/bump-deps
 
 `<type>` は §2 のコミット type と同じ語彙。Issue がなければ番号を省略してよい。
 
-### 大きな変更は積み上げて出す（Stacked Diffs）
+### PR を積み上げない
 
-1つの大きな変更は、依存関係のある複数の小さな PR に分割する。
-メルカリの事例では最大 PR が 40% 縮小し、レビュー期間が 7% 短縮された。
+PR の base は常に `main` にする。前の PR のブランチを base にした PR（Stacked Diffs）は出さない。
+複数の機能を集めてから `main` に入れる統合ブランチも作らない。
 
-```
-main ─ feat/123-a-schema ─ feat/123-b-repository ─ feat/123-c-handler
-```
+積み上げた PR は、手前を Squash merge（§5）した後、後続を rebase して上げ直さないと `main` に入らない。
+上げ直しには force push が要るが、force push は禁止している（[AI_OPERATIONS_POLICY.md](AI_OPERATIONS_POLICY.md) §3）。
+実際に #38〜#41、#51〜#54、#56〜#59 の 12 本は1本もマージされず、最後に巨大な PR（#61、#63）へまとめて `main` に入れた。
 
-各 PR の base は1つ前のブランチにし、PR 説明に依存関係を書く。
-手前がマージされたら後続を rebase して base を `main` に付け替える。
-（頻繁な rebase を伴うため、単独の実装者が作業する場合に限る）
+前の PR に依存する変更は、次の順で進める。
+
+1. 前の PR のマージを待つ間は、前のブランチから新しいブランチを切って作業してよい。PR はまだ出さない
+2. 前の PR が `main` に入ったら、`git merge origin/main` で `main` を取り込む。
+   rebase も force push も要らない。前の PR の部分で衝突したら `main` 側を採る
+3. base を `main` にして PR を出す。Squash merge なので、取り込みのマージコミットは `main` に残らない
 
 ---
 
@@ -104,7 +107,7 @@ Google の基準（100行程度が適正、1000行は過大）は、人が全行
 そのため行数ではなく、確かめられる単位で区切る。
 
 **製品コードが 2,000 行を超えたら、PR の説明に「分けなかった理由」を書く。** 分割は強制しない。
-理由のない 2,000 行超の PR は、大きすぎるという理由だけで差し戻してよい。
+理由のない 2,000 行超の PR は、大きすぎるという理由だけで差し戻してよい。分けるときも積み上げない（§1）。
 
 行数は**製品コード**（アプリとして動く手書きのコード）の追加＋削除で数える。次は数えない。
 
@@ -245,7 +248,6 @@ Claude が指摘し、人が根拠を示して反論した／同じ指示を繰�
 [Google: Standard of Code Review](https://google.github.io/eng-practices/review/reviewer/standard.html) /
 [Google: Code Review Comments](https://google.github.io/eng-practices/review/reviewer/comments.html) /
 [Google: Small CLs](https://google.github.io/eng-practices/review/developer/small-cls.html) /
-[メルカリ: Stacking手法のケーススタディ](https://engineering.mercari.com/blog/entry/20231209-git-branch-strategy-stacked-diffs-case-study/) /
 [メルカリ: レビュープロセスの統制](https://engineering.mercari.com/blog/entry/20211213-8f5f5a5aee/) /
 [Anthropic: Best practices for Claude Code](https://code.claude.com/docs/en/best-practices) /
 [Conventional Commits v1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)
