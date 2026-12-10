@@ -670,6 +670,7 @@ namespace KomariAR.EditorTools
             WristMenuBuilder.Build(rig, cam);
             ContextSettingsBuilder.Build(rig, cam);
             FistGrabBuilder.Build(rig, cam);
+            RadialMenuBuilder.Build(rig, cam);
 
             // 音声入力(端末内で動く Whisper)。ブラウザのマイクボタンから使う。
             var voiceGo = new GameObject("Voice Input");

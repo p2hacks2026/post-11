@@ -281,6 +281,22 @@ namespace KomariAR
             ApplyDebugConfiguration();
         }
 
+        /// <summary>
+        /// 丸いメニューの「相談」から呼ぶ。窓が隠れていれば（割れたあと）正面へ出し直し、
+        /// 「相談する」ボタンと同じく ConsultController.OpenConsult で相談を始める（同意がなければ同意の画面になる）。
+        /// </summary>
+        public void ShowAndOpenConsult()
+        {
+            // RecallableWindow は隠すときに Canvas を無効にするので、それで隠れているかを見る。
+            var recallable = GetComponentInParent<FistGrab.RecallableWindow>();
+            var canvas = GetComponentInChildren<Canvas>(true);
+            if (recallable != null && canvas != null && !canvas.enabled)
+                recallable.ShowInFront();
+
+            if (m_Controller != null && m_Controller.CurrentState == ConsultState.Idle)
+                m_Controller.OpenConsult();
+        }
+
         /// <summary>撮影・プレビュー用に同意エリアの表示状態とチェック状態を明示反映する。</summary>
         public void ApplyConsentPreview(bool visible, bool micChecked, bool sendToPcChecked)
         {
