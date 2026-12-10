@@ -380,8 +380,22 @@ namespace KomariAR.WindowGrab
 
         static float GetHandDistance(IXRSelectInteractor first, IXRSelectInteractor second)
         {
-            // 遠くから光線で掴んだ場合でも両手の間隔に素直に追従させるため、インタラクター自身（手）の位置を使う。
-            return Vector3.Distance(first.transform.position, second.transform.position);
+            // 遠くから光線で掴んだ場合でも両手の間隔に素直に追従させるため、手の位置を使う。
+            // Near-Far Interactor の Transform はリグによって手と一緒に動かないことがあるため、
+            // 取れるときは XR Hands の手のひらの位置（投げと同じ元）を使う。
+            return Vector3.Distance(GetHandPosition(first), GetHandPosition(second));
+        }
+
+        static Vector3 GetHandPosition(IXRSelectInteractor interactor)
+        {
+            if (interactor is Component component)
+            {
+                var fistInput = component.GetComponent<KomariAR.FistGrab.FistGrabInput>();
+                if (fistInput != null && fistInput.TryGetPalmWorldPosition(out var palm))
+                    return palm;
+            }
+
+            return interactor.transform.position;
         }
     }
 }
