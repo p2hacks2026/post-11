@@ -129,6 +129,16 @@ namespace KomariAR.EditorTools
                 inputSo.ApplyModifiedPropertiesWithoutUndo();
                 EditorUtility.SetDirty(fistInput);
 
+                // 遠くの窓を、中身（UI）の上からでもグーでつかめるようにする。
+                var farAssist = interactor.GetComponent<FarWindowGrabAssist>();
+                if (farAssist == null)
+                    farAssist = interactor.gameObject.AddComponent<FarWindowGrabAssist>();
+                var farAssistSo = new SerializedObject(farAssist);
+                farAssistSo.FindProperty("m_Interactor").objectReferenceValue = interactor;
+                farAssistSo.FindProperty("m_FistInput").objectReferenceValue = fistInput;
+                farAssistSo.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(farAssist);
+
                 // selectInput のみをグー入力（Object Reference）に差し替え、uiPressInput（ピンチ）は触らない。
                 var interactorSo = new SerializedObject(interactor);
                 var selectInputProp = interactorSo.FindProperty("m_SelectInput");
