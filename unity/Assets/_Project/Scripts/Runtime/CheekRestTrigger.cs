@@ -77,8 +77,8 @@ namespace KomariAR
         int m_Marker;
         int m_ReactionCount;
         bool m_TestMode;
-        bool m_LeftDropped;
-        bool m_RightDropped;
+        float m_LeftLostSeconds;
+        float m_RightLostSeconds;
         CheekRestHand m_LastFired;
         string m_LastOutcome = string.Empty;
 
@@ -173,11 +173,11 @@ namespace KomariAR
                 Right = ReadHand(Handedness.Right),
             };
 
-            // 前回の判定から、手首か手のひらが一瞬でも取れなかったか。
-            frame.Left.Sample.Interrupted = frame.Left.Sample.IsTracked && m_LeftDropped;
-            frame.Right.Sample.Interrupted = frame.Right.Sample.IsTracked && m_RightDropped;
-            m_LeftDropped = false;
-            m_RightDropped = false;
+            // 前回の判定から、手首か手のひらが取れなかった時間。今回取れていなければ判定のほうで見失いとして扱う。
+            frame.Left.Sample.LostSeconds = frame.Left.Sample.IsTracked ? m_LeftLostSeconds : 0f;
+            frame.Right.Sample.LostSeconds = frame.Right.Sample.IsTracked ? m_RightLostSeconds : 0f;
+            m_LeftLostSeconds = 0f;
+            m_RightLostSeconds = 0f;
 
             var fired = m_Detector.Update(now, frame.Head, frame.Left.Sample, frame.Right.Sample);
             frame.Left.Status = m_Detector.Left;
@@ -328,7 +328,7 @@ namespace KomariAR
 
         /// <summary>
         /// 判定は 0.1 秒ごとなので、そのあいだに手が一瞬消えて戻ると判定からは見えない。
-        /// 毎フレーム見て、一度でも手首か手のひらが取れなかったら覚えておく。
+        /// 毎フレーム見て、手首か手のひらが取れなかったフレームの時間を足しておく。
         /// </summary>
         void WatchTracking()
         {
@@ -336,10 +336,11 @@ namespace KomariAR
                 FindSubsystem();
             if (m_Hands == null)
                 return;
+            float frameSeconds = Time.unscaledDeltaTime;
             if (!HasWristAndPalm(m_Hands.leftHand))
-                m_LeftDropped = true;
+                m_LeftLostSeconds += frameSeconds;
             if (!HasWristAndPalm(m_Hands.rightHand))
-                m_RightDropped = true;
+                m_RightLostSeconds += frameSeconds;
         }
 
         static bool HasWristAndPalm(XRHand hand)

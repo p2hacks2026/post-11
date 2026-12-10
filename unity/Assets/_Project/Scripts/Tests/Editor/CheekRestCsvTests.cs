@@ -25,7 +25,7 @@ namespace KomariAR.Tests.Editor
             Assert.That(row["consult_state"], Is.EqualTo("Idle"));
             Assert.That(row["head_y"], Is.EqualTo("1.2"));
             Assert.That(row["l_usable"], Is.EqualTo("1"));
-            Assert.That(row["l_interrupted"], Is.EqualTo("1"));
+            Assert.That(row["l_lost_seconds"], Is.EqualTo("0.014"));
             Assert.That(row["l_palm_x"], Is.EqualTo("-0.08"));
             Assert.That(row["l_zone"], Is.EqualTo("Cheek"));
             Assert.That(row["l_hand_spread"], Is.EqualTo("NaN"));
@@ -75,7 +75,7 @@ namespace KomariAR.Tests.Editor
                         IsTracked = true,
                         Wrist = new Vector3(-0.08f, 1.08f, 0.01f),
                         Palm = new Vector3(-0.08f, 1.13f, 0.01f),
-                        Interrupted = true,
+                        LostSeconds = 0.014f,
                     },
                     PalmRotation = Quaternion.Identity,
                     Status = new CheekRestHandStatus

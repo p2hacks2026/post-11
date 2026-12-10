@@ -82,8 +82,8 @@ namespace KomariAR
         public bool IsTracked;
         public Vector3 Wrist;
         public Vector3 Palm;
-        /// <summary>前回の判定から今回までのあいだに、手首か手のひらが一度でも取れなくなった。</summary>
-        public bool Interrupted;
+        /// <summary>前回の判定から今回までのあいだに、手首か手のひらが取れなかった時間（秒）。続きの時間からこの分だけ引く。</summary>
+        public float LostSeconds;
     }
 
     public enum CheekRestHand
@@ -205,10 +205,6 @@ namespace KomariAR
                     return Finish(ref status, fired: false);
                 }
 
-                // 判定のあいだに一瞬消えていたら、前回からの時間は数えない（猶予より短いので、やり直しにはしない）。
-                if (hand.Interrupted)
-                    _wasStill = false;
-
                 var palmFromHead = Vector3.Transform(hand.Palm - headPosition, toHead);
                 status.PalmFromHead = palmFromHead;
                 status.Zone = s.cheekZone.Contains(palmFromHead) ? CheekRestZoneKind.Cheek
@@ -246,9 +242,9 @@ namespace KomariAR
                     return Finish(ref status, fired: false);
                 }
 
-                // 見失っていたあいだの時間は数えないので、続けて止まっていたときだけ足す。
+                // 見失っていたあいだの時間は数えない。判定のあいだに一瞬消えていた分も引く（やり直しにはしない）。
                 if (_wasStill && !_latched)
-                    _hold += (float)(time - _lastStillTime);
+                    _hold += Math.Max(0f, (float)(time - _lastStillTime) - hand.LostSeconds);
                 _wasStill = true;
                 _lastStillTime = time;
 

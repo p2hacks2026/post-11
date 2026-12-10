@@ -44,7 +44,7 @@ namespace KomariAR
     {
         static readonly string[] s_HandColumns =
         {
-            "tracked", "valid_joints", "usable", "interrupted",
+            "tracked", "valid_joints", "usable", "lost_seconds",
             "wrist_x", "wrist_y", "wrist_z",
             "palm_x", "palm_y", "palm_z",
             "palm_qx", "palm_qy", "palm_qz", "palm_qw",
@@ -98,7 +98,7 @@ namespace KomariAR
             Append(sb, h.HandTracked);
             Append(sb, h.ValidJoints);
             Append(sb, h.Sample.IsTracked);
-            Append(sb, h.Sample.Interrupted);
+            Append(sb, h.Sample.LostSeconds);
             Append(sb, h.Sample.Wrist);
             Append(sb, h.Sample.Palm);
             Append(sb, h.PalmRotation);
