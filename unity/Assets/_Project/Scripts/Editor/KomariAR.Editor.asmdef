@@ -1,0 +1,36 @@
+{
+    "name": "KomariAR.Editor",
+    "rootNamespace": "KomariAR.EditorTools",
+    "references": [
+        "KomariAR.Runtime",
+        "Unity.XR.Interaction.Toolkit",
+        "Unity.XR.CoreUtils",
+        "Unity.XR.Management",
+        "Unity.XR.Management.Editor",
+        "Unity.InputSystem",
+        "Unity.TextMeshPro",
+        "Unity.TextMeshPro.Editor",
+        "UnityEngine.UI",
+        "Unity.RenderPipelines.Universal.Runtime",
+        "Unity.XR.PICO",
+        "com.whisper.unity",
+        "Inspire.Consult"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.xr.picoxr",
+            "expression": "3.0.0",
+            "define": "KOMARI_PICO_SDK"
+        }
+    ],
+    "noEngineReferences": false
+}

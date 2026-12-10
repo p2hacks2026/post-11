@@ -1,0 +1,30 @@
+{
+    "name": "KomariAR.Runtime",
+    "rootNamespace": "KomariAR",
+    "references": [
+        "Unity.XR.Interaction.Toolkit",
+        "Unity.XR.Hands",
+        "Unity.XR.CoreUtils",
+        "Unity.InputSystem",
+        "Unity.TextMeshPro",
+        "UnityEngine.UI",
+        "Unity.XR.PICO",
+        "com.whisper.unity",
+        "Inspire.Consult"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.xr.picoxr",
+            "expression": "3.0.0",
+            "define": "KOMARI_PICO_SDK"
+        }
+    ],
+    "noEngineReferences": false
+}

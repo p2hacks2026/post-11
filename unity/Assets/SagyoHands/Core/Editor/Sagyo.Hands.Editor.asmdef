@@ -1,0 +1,6 @@
+{
+    "name": "Sagyo.Hands.Editor",
+    "rootNamespace": "Sagyo.Hands.EditorTools",
+    "references": ["Sagyo.Hands", "Unity.XR.Hands", "Unity.XR.CoreUtils"],
+    "includePlatforms": ["Editor"]
+}
