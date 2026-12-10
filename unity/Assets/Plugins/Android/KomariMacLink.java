@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit;
  * Vulkan では SurfaceTexture / 外部テクスチャが使えないので、デコード結果を CPU のバッファで受け取り、
  * Unity 側で 2 枚のテクスチャ(Y と UV)に流し込んでシェーダーで RGB にする。
  *
- * つなぐ先: まず 127.0.0.1(USB + adb reverse)、だめなら Wi-Fi で Mac の呼びかけ(UDP)が届いた相手。
+ * つなぐ先: 127.0.0.1(USB + adb reverse)の Mac だけ。Wi-Fi で Mac の呼びかけ(UDP)を聞くのは
+ * setWifiDiscovery(true) にしたときだけ(フリー Wi-Fi で知らない Mac に勝手につながらないよう、既定は切)。
  * 通信の形式は Mac 側の main.swift の先頭を参照。
  */
 public class KomariMacLink {
@@ -50,6 +51,9 @@ public class KomariMacLink {
     private volatile boolean running = true;
     private volatile boolean connected;
     private volatile String beaconHost;
+    private volatile boolean wifiDiscovery;
+    private volatile boolean connectedOverWifi;
+    private final Object beaconLock = new Object();
     private volatile String displaysJson = "";
     private volatile int displaysVersion;
 
@@ -63,7 +67,6 @@ public class KomariMacLink {
     public KomariMacLink(int port) {
         this.port = port;
         new Thread(this::connectLoop, "KomariMacLink-net").start();
-        new Thread(this::beaconLoop, "KomariMacLink-beacon").start();
     }
 
     // ------------------------------------------------------------------
@@ -103,11 +106,31 @@ public class KomariMacLink {
         send(TYPE_POINTER, id, payload.array());
     }
 
+    /** Wi-Fi で Mac を探すかどうか。切ると呼びかけを聞くのをやめ、Wi-Fi でつないでいた Mac からも切る。 */
+    public void setWifiDiscovery(boolean enabled) {
+        synchronized (beaconLock) {
+            if (enabled == wifiDiscovery) {
+                return;
+            }
+            wifiDiscovery = enabled;
+            if (enabled) {
+                new Thread(this::beaconLoop, "KomariMacLink-beacon").start();
+                return;
+            }
+            beaconHost = null;
+            closeBeaconSocket();
+        }
+        if (connectedOverWifi) {
+            closeSocket();
+        }
+    }
+
     public void destroy() {
         running = false;
         closeSocket();
-        if (beaconSocket != null) {
-            beaconSocket.close();
+        synchronized (beaconLock) {
+            wifiDiscovery = false;
+            closeBeaconSocket();
         }
         sender.shutdownNow();
     }
@@ -149,8 +172,11 @@ public class KomariMacLink {
     private void connectLoop() {
         while (running) {
             Socket connection = tryConnect("127.0.0.1");
-            if (connection == null && beaconHost != null) {
-                connection = tryConnect(beaconHost);
+            String wifiHost = beaconHost;
+            boolean overWifi = false;
+            if (connection == null && wifiDiscovery && wifiHost != null) {
+                connection = tryConnect(wifiHost);
+                overWifi = connection != null;
             }
             if (connection == null) {
                 sleep(1000);
@@ -160,6 +186,11 @@ public class KomariMacLink {
             try {
                 connection.setTcpNoDelay(true);
                 socket = connection;
+                connectedOverWifi = overWifi;
+                // つなぎに行く間に Wi-Fi の探索が切られていたら、その Mac にはつながない。
+                if (overWifi && !wifiDiscovery) {
+                    throw new IllegalStateException("wifi discovery was turned off");
+                }
                 synchronized (sendLock) {
                     output = new DataOutputStream(new java.io.BufferedOutputStream(connection.getOutputStream()));
                 }
@@ -171,6 +202,7 @@ public class KomariMacLink {
             }
 
             connected = false;
+            connectedOverWifi = false;
             synchronized (sendLock) {
                 output = null;
             }
@@ -252,23 +284,44 @@ public class KomariMacLink {
 
     /** Wi-Fi: Mac が流している「ここにいる」という呼びかけを聞いて、相手のアドレスを覚える。 */
     private void beaconLoop() {
+        DatagramSocket listener = null;
         try {
-            beaconSocket = new DatagramSocket(null);
-            beaconSocket.setReuseAddress(true);
-            beaconSocket.bind(new InetSocketAddress(port + 1));
+            listener = new DatagramSocket(null);
+            synchronized (beaconLock) {
+                if (!wifiDiscovery || !running) {
+                    return;
+                }
+                // 切って入れ直したとき、前の聞き手のポートを空けてから聞き始める。
+                closeBeaconSocket();
+                beaconSocket = listener;
+            }
+            listener.setReuseAddress(true);
+            listener.bind(new InetSocketAddress(port + 1));
             byte[] buffer = new byte[256];
-            while (running) {
+            while (running && wifiDiscovery) {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-                beaconSocket.receive(packet);
+                listener.receive(packet);
                 String text = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8);
-                if (text.startsWith("KOMARI_MACLINK")) {
+                if (wifiDiscovery && text.startsWith("KOMARI_MACLINK")) {
                     beaconHost = packet.getAddress().getHostAddress();
                 }
             }
         } catch (Exception e) {
-            if (running) {
+            if (running && wifiDiscovery) {
                 Log.w(TAG, "beacon listener stopped: " + e);
             }
+        } finally {
+            if (listener != null) {
+                listener.close();
+            }
+        }
+    }
+
+    /** beaconLock を持って呼ぶ。 */
+    private void closeBeaconSocket() {
+        if (beaconSocket != null) {
+            beaconSocket.close();
+            beaconSocket = null;
         }
     }
 

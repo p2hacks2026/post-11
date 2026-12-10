@@ -45,9 +45,6 @@ namespace KomariAR.EditorTools
 
         // Mac の画面: 映像部分の幅 2000 px = 1.0m。高さは映像の縦横比に合わせて実行時に決まる。
         const float k_MacImageWidth = 2000f;
-        // 操作パネル
-        const float k_PanelWidth = 760f;
-        const float k_PanelHeight = 400f;
         // 手元の窓(机の上の、現実が見える範囲)[m]
         const float k_DeskWidth = 0.8f;
         const float k_DeskDepth = 0.4f;
@@ -95,8 +92,7 @@ namespace KomariAR.EditorTools
             var prefab = BuildWindowPrefab();
             var browserPrefab = BuildBrowserPrefab();
             var macDisplayPrefab = BuildMacDisplayPrefab();
-            var macPanelPrefab = BuildMacPanelPrefab();
-            BuildScene(prefab, browserPrefab, macDisplayPrefab, macPanelPrefab);
+            BuildScene(prefab, browserPrefab, macDisplayPrefab);
             AssetDatabase.SaveAssets();
             Debug.Log($"[KomariAR] 生成完了: {KomariPaths.WindowPrefabPath} / {KomariPaths.BrowserPrefabPath} / {KomariPaths.MacDisplayPrefabPath} / {KomariPaths.ScenePath}");
         }
@@ -407,59 +403,6 @@ namespace KomariAR.EditorTools
             return prefab;
         }
 
-        static GameObject BuildMacPanelPrefab()
-        {
-            EnsureFolder(Path.GetDirectoryName(KomariPaths.MacPanelPrefabPath));
-
-            var rounded = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd");
-            var shell = CreateWindowShell("MacLinkPanel", k_PanelWidth, k_PanelHeight, rounded);
-            shell.window.title = "Mac link";
-
-            // 閉じると出し直す手段が無いので、閉じるボタンは出さない。
-            var close = FindChild(shell.root.transform, "CloseButton");
-            if (close != null)
-                close.gameObject.SetActive(false);
-
-            var status = CreateText("Status", shell.body, "Waiting for the Mac...", 24f, TextAlignmentOptions.TopLeft);
-            Stretch(status.rectTransform, 24f, 24f, k_TitleBarHeight + 16f, 104f);
-            status.textWrappingMode = TextWrappingModes.Normal;
-
-            // 下に 3 つ並べる。
-            const float margin = 20f, gap = 12f, buttonHeight = 64f;
-            var buttonWidth = (k_PanelWidth - k_Border * 2f - margin * 2f - gap * 2f) / 3f;
-            var x = margin;
-            Button AddPanelButton(string name, string text)
-            {
-                var button = CreateButton(name, shell.body, rounded, text, 22f, k_ButtonNormal, k_ButtonHighlighted, k_ButtonPressed);
-                var rect = button.GetComponent<RectTransform>();
-                rect.anchorMin = Vector2.zero;
-                rect.anchorMax = Vector2.zero;
-                rect.pivot = Vector2.zero;
-                rect.sizeDelta = new Vector2(buttonWidth, buttonHeight);
-                rect.anchoredPosition = new Vector2(x, margin);
-                x += buttonWidth + gap;
-                return button;
-            }
-
-            var addButton = AddPanelButton("AddDisplayButton", "+ Display");
-            var deskButton = AddPanelButton("DeskButton", "Desk view: ON");
-            var handButton = AddPanelButton("HandClickButton", "Hand clicks: ON");
-
-            var panel = shell.root.AddComponent<MacLinkPanel>();
-            var so = new SerializedObject(panel);
-            so.FindProperty("m_StatusLabel").objectReferenceValue = status;
-            so.FindProperty("m_AddDisplayButton").objectReferenceValue = addButton;
-            so.FindProperty("m_DeskButton").objectReferenceValue = deskButton;
-            so.FindProperty("m_DeskLabel").objectReferenceValue = deskButton.GetComponentInChildren<TextMeshProUGUI>();
-            so.FindProperty("m_HandClickButton").objectReferenceValue = handButton;
-            so.FindProperty("m_HandClickLabel").objectReferenceValue = handButton.GetComponentInChildren<TextMeshProUGUI>();
-            so.ApplyModifiedPropertiesWithoutUndo();
-
-            var prefab = PrefabUtility.SaveAsPrefabAsset(shell.root, KomariPaths.MacPanelPrefabPath);
-            Object.DestroyImmediate(shell.root);
-            return prefab;
-        }
-
         /// <summary>相談の窓プレハブを生成し、シーンに配置する。</summary>
         static void BuildConsultWindow(Camera cam, VoiceInput voice)
         {
@@ -556,7 +499,7 @@ namespace KomariAR.EditorTools
         // シーン
         // ------------------------------------------------------------------
 
-        static void BuildScene(GameObject windowPrefab, GameObject browserPrefab, GameObject macDisplayPrefab, GameObject macPanelPrefab)
+        static void BuildScene(GameObject windowPrefab, GameObject browserPrefab, GameObject macDisplayPrefab)
         {
             EnsureFolder(Path.GetDirectoryName(KomariPaths.ScenePath));
 
@@ -674,12 +617,11 @@ namespace KomariAR.EditorTools
             spawnerSo.FindProperty("m_SpawnOnStart").boolValue = false;
             spawnerSo.ApplyModifiedPropertiesWithoutUndo();
 
-            // 目の前の Mac の画面(Mac で KomariMacLink.app を動かしておく)。操作パネルは左下に出る。
+            // 目の前の Mac の画面(Mac で KomariMacLink.app を動かし、USB でつなぐ)。操作は設定の「接続」タブから。
             var macGo = new GameObject("Mac Link");
             var mac = macGo.AddComponent<MacLink>();
             var macSo = new SerializedObject(mac);
             macSo.FindProperty("m_DisplayPrefab").objectReferenceValue = macDisplayPrefab.GetComponent<FloatingWindow>();
-            macSo.FindProperty("m_PanelPrefab").objectReferenceValue = macPanelPrefab.GetComponent<FloatingWindow>();
             macSo.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
             macSo.ApplyModifiedPropertiesWithoutUndo();
 

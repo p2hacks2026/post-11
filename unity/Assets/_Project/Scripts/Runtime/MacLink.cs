@@ -7,7 +7,9 @@ namespace KomariAR
 {
     /// <summary>
     /// 目の前の Mac とつなぎ、Mac のディスプレイ 1 枚ごとにウィンドウ(MacDisplaySurface)を出す。
-    /// Mac 側では KomariMacLink.app を動かしておく(USB か同じ Wi-Fi)。
+    /// Mac 側では KomariMacLink.app を動かしておく。つなぐのは USB(adb reverse の 127.0.0.1)の Mac だけで、
+    /// Wi-Fi で探すのは wifiDiscovery を入れたときだけ(既定は切。知らない Mac に勝手につながらないように)。
+    /// 操作(ディスプレイの追加など)は設定画面の「接続」タブ(Settings/ConnectionSettingsPage)から行う。
     /// 実体は Android 側の Assets/Plugins/Android/KomariMacLink.java で、実機でだけ動く。
     /// シーンに 1 つ置く。
     /// </summary>
@@ -49,13 +51,6 @@ namespace KomariAR
         [Tooltip("隣り合うディスプレイの角度差 [度]")]
         [SerializeField, Range(10f, 120f)] float m_AngleStep = 62f;
 
-        [Header("操作パネル")]
-        [Tooltip("起動時に出す操作パネル。空なら出さない")]
-        [SerializeField] FloatingWindow m_PanelPrefab;
-        [Tooltip("正面から見たパネルの方向 [度]。マイナスで左")]
-        [SerializeField] float m_PanelYaw = -32f;
-        [SerializeField, Min(0.2f)] float m_PanelDistance = 0.55f;
-        [SerializeField] float m_PanelHeightOffset = -0.25f;
         [Tooltip("頭の位置が取れるまで待つ最大時間 [秒]")]
         [SerializeField, Min(0f)] float m_TrackingWaitTimeout = 3f;
 
@@ -69,6 +64,7 @@ namespace KomariAR
         DisplayList m_List = new DisplayList();
         int m_SeenVersion = -1;
         bool m_Connected;
+        bool m_WifiDiscovery;
         float m_NextPoll;
 
         // 起動したときの頭の位置と正面。ディスプレイはいつもこの向きを基準に並べる。
@@ -85,6 +81,29 @@ namespace KomariAR
         public bool isConnected => m_Connected;
         public bool canAddDisplay => m_Connected && m_List.canAdd && m_List.screenAccess;
         public int displayCount => m_Windows.Count;
+        /// <summary>Mac から届いたディスプレイの枚数(閉じて隠したものも含む)。</summary>
+        public int macDisplayCount => m_List.displays.Length;
+        /// <summary>閉じて隠している(仮想ではない)ディスプレイの枚数。</summary>
+        public int hiddenDisplayCount => m_Hidden.Count;
+        /// <summary>Mac 側で KomariMacLink に画面収録が許可されているか。</summary>
+        public bool hasScreenAccess => m_List.screenAccess;
+        /// <summary>Mac 側でアクセシビリティが許可されていて、手でクリックできるか。</summary>
+        public bool canClickOnMac => m_List.canClick;
+
+        /// <summary>同じ Wi-Fi で Mac の呼びかけを聞いてつなぐか。既定は切(USB の Mac だけにつなぐ)。</summary>
+        public bool wifiDiscovery
+        {
+            get => m_WifiDiscovery;
+            set
+            {
+                if (m_WifiDiscovery == value)
+                    return;
+                m_WifiDiscovery = value;
+                Debug.Log("[KomariAR] Mac を Wi-Fi で探す: " + (value ? "入" : "切"));
+                CallJava("setWifiDiscovery", value);
+                stateChanged?.Invoke();
+            }
+        }
 
         public bool handClicks
         {
@@ -93,26 +112,6 @@ namespace KomariAR
             {
                 m_HandClicks = value;
                 stateChanged?.Invoke();
-            }
-        }
-
-        /// <summary>いまの状態を 1〜2 行で(操作パネルに出す。既定のフォントに日本語が無いので英語)。</summary>
-        public string statusText
-        {
-            get
-            {
-#if UNITY_EDITOR
-                return "Mac link works on the headset only";
-#else
-                if (!m_Connected)
-                    return "Waiting for the Mac...\nStart KomariMacLink on the Mac (USB or same Wi-Fi)";
-                if (!m_List.screenAccess)
-                    return "Mac: allow Screen Recording for KomariMacLink,\nthen restart it";
-                var text = "Connected: " + m_List.displays.Length + " display(s)";
-                if (m_HandClicks && !m_List.canClick)
-                    text += "\nHand clicks need Accessibility permission on the Mac";
-                return text;
-#endif
             }
         }
 
@@ -138,13 +137,14 @@ namespace KomariAR
 
             yield return null;
             ResolveAnchor();
-            if (m_PanelPrefab != null)
-                Spawn(m_PanelPrefab, m_PanelYaw, m_PanelDistance, m_PanelHeightOffset);
 
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
             {
                 m_Java = new AndroidJavaObject("com.komariar.maclink.KomariMacLink", m_Port);
+                // 起動を待つ間に設定で入れられていれば反映する(既定は切)。
+                if (m_WifiDiscovery)
+                    m_Java.Call("setWifiDiscovery", true);
             }
             catch (Exception e)
             {
@@ -180,6 +180,13 @@ namespace KomariAR
             if (connected == m_Connected && version == m_SeenVersion)
                 return;
 
+            if (connected != m_Connected)
+            {
+                Debug.Log(connected ? "[KomariAR] Mac につながりました" : "[KomariAR] Mac との接続が切れました");
+                // つないだときの頭の正面を基準に並べ直す(起動してからしばらく後に USB を挿すこともある)。
+                if (connected)
+                    m_HasAnchor = false;
+            }
             if (!connected)
                 m_Hidden.Clear();
             m_Connected = connected;
@@ -202,6 +209,18 @@ namespace KomariAR
         public void AddDisplay() => CallJava("addDisplay");
 
         public void ToggleHandClicks() => handClicks = !m_HandClicks;
+
+        /// <summary>閉じて隠したディスプレイを、いまの頭の正面を基準にもう一度出す。</summary>
+        public void ShowHiddenDisplays()
+        {
+            if (m_Hidden.Count == 0)
+                return;
+
+            m_Hidden.Clear();
+            m_HasAnchor = false;
+            SyncWindows();
+            stateChanged?.Invoke();
+        }
 
         /// <summary>action: 0 = 移動, 1 = 押す, 2 = 離す, 3 = ドラッグ。x, y は画面の左上を 0、右下を 1 とした位置。</summary>
         public void SendPointer(int displayId, int action, float x, float y) => CallJava("sendPointer", displayId, action, x, y);

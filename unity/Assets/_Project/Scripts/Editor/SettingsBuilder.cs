@@ -323,6 +323,14 @@ namespace KomariAR.EditorTools
             displaySo.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
             displaySo.ApplyModifiedPropertiesWithoutUndo();
 
+            // 接続タブ (Order 25: Mac / Windows の PC / 未接続で中身を出し分ける)
+            var connectionGo = new GameObject("ConnectionSettingsPage");
+            connectionGo.transform.SetParent(pagesRoot.transform, false);
+            var connectionSo = new SerializedObject(connectionGo.AddComponent<ConnectionSettingsPage>());
+            connectionSo.FindProperty("m_Font").objectReferenceValue = font;
+            connectionSo.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
+            connectionSo.ApplyModifiedPropertiesWithoutUndo();
+
             // マニュアルタブ (Order 30)
             var manualGo = new GameObject("ManualSettingsPage");
             manualGo.transform.SetParent(pagesRoot.transform, false);
