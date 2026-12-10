@@ -3,11 +3,17 @@ using UnityEngine;
 namespace KomariAR.WristMenu
 {
     /// <summary>
-    /// 鍵の輪（ランドルト環）・進捗円弧・視線の印のメッシュをコードから生成するユーティリティ。
+    /// 鍵の輪（ランドルト環）・進捗円弧・アイコン用クワッドのメッシュをコードから生成するユーティリティ。
     /// 外部アセットに依存せず、すべてローカル XY 平面（法線 -Z 向き＝頭側向き）で生成する。
     /// </summary>
     public static class WristMenuMeshUtility
     {
+        /// <summary>歯車アイコンテクスチャ内で歯先が占める正規化半径（余白を含めたクワッド寸法換算用）。</summary>
+        public const float GearIconRadiusRatio = 0.90f;
+
+        /// <summary>目アイコンテクスチャ内で目の輪郭が占める正規化横半径（余白を含めたクワッド寸法換算用）。</summary>
+        public const float EyeIconHalfWidthRatio = 0.88f;
+
         /// <summary>
         /// 切れ目が 1 か所ある C の字の輪（ランドルト環）メッシュを生成する。
         /// 角度 0°（右方向）を中心に gapAngleDeg 分の切れ目を空ける。
@@ -130,6 +136,54 @@ namespace KomariAR.WristMenu
             var mesh = new Mesh { name = "WristGazeDiscMesh" };
             mesh.vertices = vertices;
             mesh.normals = normals;
+            mesh.triangles = triangles;
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        /// <summary>
+        /// アイコンテクスチャ描画用の UV 付きクワッドメッシュを生成する（ローカル XY 平面、法線 -Z 向き）。
+        /// </summary>
+        public static Mesh CreateQuadMesh(float halfWidth, float halfHeight, string meshName = "WristIconQuadMesh")
+        {
+            var hw = Mathf.Max(0.0005f, halfWidth);
+            var hh = Mathf.Max(0.0005f, halfHeight);
+
+            var vertices = new[]
+            {
+                new Vector3(-hw, -hh, 0f),
+                new Vector3(hw, -hh, 0f),
+                new Vector3(hw, hh, 0f),
+                new Vector3(-hw, hh, 0f),
+            };
+
+            var normals = new[]
+            {
+                Vector3.back,
+                Vector3.back,
+                Vector3.back,
+                Vector3.back,
+            };
+
+            var uvs = new[]
+            {
+                new Vector2(0f, 0f),
+                new Vector2(1f, 0f),
+                new Vector2(1f, 1f),
+                new Vector2(0f, 1f),
+            };
+
+            // -Z 向き（頭側向き）の表面になる時計回りワインディング
+            var triangles = new[]
+            {
+                0, 3, 2,
+                0, 2, 1,
+            };
+
+            var mesh = new Mesh { name = meshName };
+            mesh.vertices = vertices;
+            mesh.normals = normals;
+            mesh.uv = uvs;
             mesh.triangles = triangles;
             mesh.RecalculateBounds();
             return mesh;

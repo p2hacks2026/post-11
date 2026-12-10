@@ -3,14 +3,13 @@ using UnityEngine;
 namespace KomariAR.WristMenu
 {
     /// <summary>
-    /// 頭の正面光線（視線の代用）が鍵の輪の面と交わる点に出す小さな円形の印。
+    /// 頭の正面光線（視線の代用）が鍵の輪の面と交わる点に出す小さな目のマーク。
     /// 輪が出ている間だけ表示し、光線が輪の面（有効範囲）から外れたら隠す。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class GazeReticle : MonoBehaviour
     {
         static readonly int k_BaseColorId = Shader.PropertyToID("_BaseColor");
-        const int k_DiscSegments = 32;
 
         [Header("描画コンポーネント（WristMenuBuilder が設定）")]
         [SerializeField] MeshFilter m_MeshFilter = null;
@@ -18,9 +17,9 @@ namespace KomariAR.WristMenu
         [SerializeField] Material m_ReticleMaterial = null;
 
         [Header("形と表示範囲 [m]")]
-        // 要件「小さな円（直径 約 1 cm）」より半径 0.5 cm。直径 4 cm の輪に対して見やすく合わせやすい大きさ。
-        [Tooltip("視線の印の半径 [m]（既定 0.005 m = 直径 1 cm）")]
-        [SerializeField, Min(0.001f)] float m_Radius = 0.005f;
+        // 元の直径 1 cm の点と同じ〜やや大きめの視認サイズ（横幅 1.3 cm・高さ約 0.8 cm）で目の輪郭と黒目を見分けやすくする。
+        [Tooltip("目のマークの横半幅 [m]（既定 0.0065 m = 幅 1.3 cm）")]
+        [SerializeField, Min(0.001f)] float m_Radius = 0.0065f;
 
         // 輪の面と完全に同一平面に置くと Z ファイティングが起きるため、頭側へ 1 mm 浮かせる。
         [Tooltip("輪の面から頭側へ浮かせるオフセット [m]（重なりちらつき防止）")]
@@ -38,7 +37,7 @@ namespace KomariAR.WristMenu
         [Tooltip("輪の内側に入っているときの印の色")]
         [SerializeField] Color m_InsideColor = new Color(0.32f, 0.95f, 1.00f, 1.00f);
 
-        Mesh m_DiscMesh;
+        Mesh m_QuadMesh;
         MaterialPropertyBlock m_PropertyBlock;
         bool m_IsHighlighted;
         float m_LastEasedAlpha;
@@ -53,9 +52,10 @@ namespace KomariAR.WristMenu
             if (m_ReticleMaterial != null && m_MeshRenderer != null)
                 m_MeshRenderer.sharedMaterial = m_ReticleMaterial;
 
-            m_DiscMesh = WristMenuMeshUtility.CreateDiscMesh(m_Radius, k_DiscSegments);
+            var halfSize = m_Radius / WristMenuMeshUtility.EyeIconHalfWidthRatio;
+            m_QuadMesh = WristMenuMeshUtility.CreateQuadMesh(halfSize, halfSize, "WristGazeEyeMesh");
             if (m_MeshFilter != null)
-                m_MeshFilter.sharedMesh = m_DiscMesh;
+                m_MeshFilter.sharedMesh = m_QuadMesh;
 
             m_PropertyBlock = new MaterialPropertyBlock();
             Hide();
@@ -63,8 +63,8 @@ namespace KomariAR.WristMenu
 
         void OnDestroy()
         {
-            if (m_DiscMesh != null)
-                Destroy(m_DiscMesh);
+            if (m_QuadMesh != null)
+                Destroy(m_QuadMesh);
         }
 
         /// <summary>

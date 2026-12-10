@@ -19,8 +19,11 @@ namespace KomariAR.WristMenu
         [SerializeField] MeshRenderer m_RingRenderer = null;
         [SerializeField] MeshFilter m_ProgressMeshFilter = null;
         [SerializeField] MeshRenderer m_ProgressRenderer = null;
+        [SerializeField] MeshFilter m_GearMeshFilter = null;
+        [SerializeField] MeshRenderer m_GearRenderer = null;
         [SerializeField] Material m_RingMaterial = null;
         [SerializeField] Material m_ProgressMaterial = null;
+        [SerializeField] Material m_GearMaterial = null;
 
         [Header("配置（手首からのオフセット）[m]")]
         // 手首の関節付近（肘方向へ約 1 cm）に寄せることで、指に近い自然な視線位置で輪を捉えやすくする。
@@ -55,6 +58,17 @@ namespace KomariAR.WristMenu
         [Tooltip("進捗円弧の外半径 [m]")]
         [SerializeField, Min(0.006f)] float m_ProgressOuterRadius = 0.025f;
 
+        // 輪の内半径（1.45 cm）より一回り小さい 1.1 cm とし、C の輪と適度な余白を保って視認しやすくする。
+        [Tooltip("輪の内側に出す歯車アイコンの可視半径 [m]")]
+        [SerializeField, Min(0.002f)] float m_GearRadius = 0.011f;
+
+        // 視線の目マークを邪魔しない半透明（0.35〜0.5 の範囲）で設定アイコンであることを示す。
+        [Tooltip("通常時の歯車アイコンの不透明度")]
+        [SerializeField, Range(0f, 1f)] float m_GearOpacity = 0.42f;
+
+        [Tooltip("視線の印が輪に入っているときの歯車アイコンの不透明度")]
+        [SerializeField, Range(0f, 1f)] float m_GearHighlightOpacity = 0.50f;
+
         [Header("アニメーションと色")]
         // 要件通り 0.15 秒で滑らかに拡大・フェードイン／縮小・フェードアウトする。
         [Tooltip("出るとき・消えるときのスケール／透明度の変化時間 [秒]")]
@@ -80,11 +94,13 @@ namespace KomariAR.WristMenu
 
         Mesh m_RingMesh;
         Mesh m_ProgressMesh;
+        Mesh m_GearMesh;
         Vector3[] m_ProgressVertices;
         Vector3[] m_ProgressNormals;
         int[] m_ProgressTriangles;
         MaterialPropertyBlock m_RingBlock;
         MaterialPropertyBlock m_ProgressBlock;
+        MaterialPropertyBlock m_GearBlock;
 
         bool m_TargetVisible;
         float m_Visibility;
@@ -117,6 +133,8 @@ namespace KomariAR.WristMenu
                 Destroy(m_RingMesh);
             if (m_ProgressMesh != null)
                 Destroy(m_ProgressMesh);
+            if (m_GearMesh != null)
+                Destroy(m_GearMesh);
         }
 
         void Update()
@@ -239,11 +257,19 @@ namespace KomariAR.WristMenu
                 m_RingRenderer.sharedMaterial = m_RingMaterial;
             if (m_ProgressMaterial != null && m_ProgressRenderer != null)
                 m_ProgressRenderer.sharedMaterial = m_ProgressMaterial;
+            if (m_GearMaterial != null && m_GearRenderer != null)
+                m_GearRenderer.sharedMaterial = m_GearMaterial;
 
             var safeInner = Mathf.Min(m_InnerRadius, m_OuterRadius - 0.001f);
             m_RingMesh = WristMenuMeshUtility.CreateLandoltRingMesh(safeInner, m_OuterRadius, m_GapAngleDeg, k_RingSegments);
             if (m_RingMeshFilter != null)
                 m_RingMeshFilter.sharedMesh = m_RingMesh;
+
+            var safeGearRadius = Mathf.Min(m_GearRadius, Mathf.Max(0.002f, safeInner - 0.001f));
+            var gearHalfSize = safeGearRadius / WristMenuMeshUtility.GearIconRadiusRatio;
+            m_GearMesh = WristMenuMeshUtility.CreateQuadMesh(gearHalfSize, gearHalfSize, "WristGearIconMesh");
+            if (m_GearMeshFilter != null)
+                m_GearMeshFilter.sharedMesh = m_GearMesh;
 
             m_ProgressMesh = new Mesh { name = "WristProgressArcMesh" };
             m_ProgressMesh.MarkDynamic();
@@ -255,6 +281,7 @@ namespace KomariAR.WristMenu
 
             m_RingBlock = new MaterialPropertyBlock();
             m_ProgressBlock = new MaterialPropertyBlock();
+            m_GearBlock = new MaterialPropertyBlock();
         }
 
         void ApplyVisuals(bool force)
@@ -268,7 +295,25 @@ namespace KomariAR.WristMenu
             transform.localScale = Vector3.one * scale;
 
             ApplyRingVisuals(isVisible, eased, flashRatio);
+            ApplyGearVisuals(isVisible, eased, flashRatio);
             ApplyProgressVisuals(isVisible, eased, flashRatio, force);
+        }
+
+        void ApplyGearVisuals(bool isVisible, float easedAlpha, float flashRatio)
+        {
+            if (m_GearRenderer == null)
+                return;
+
+            m_GearRenderer.enabled = isVisible;
+            if (!isVisible)
+                return;
+
+            var baseColor = m_IsHighlighted ? m_HighlightColor : m_NormalColor;
+            var gearColor = Color.Lerp(baseColor, m_FlashColor, flashRatio);
+            var targetOpacity = m_IsHighlighted ? m_GearHighlightOpacity : m_GearOpacity;
+            gearColor.a = Mathf.Lerp(targetOpacity, Mathf.Clamp01(targetOpacity + 0.25f), flashRatio) * easedAlpha;
+            m_GearBlock.SetColor(k_BaseColorId, gearColor);
+            m_GearRenderer.SetPropertyBlock(m_GearBlock);
         }
 
         void ApplyRingVisuals(bool isVisible, float easedAlpha, float flashRatio)
