@@ -31,14 +31,14 @@ namespace KomariAR
         [Tooltip("手の関節の基準。空なら XR Origin の Camera Offset")]
         [SerializeField] Transform m_TrackingSpace;
 
-        [Tooltip("判定に使う値。実行中に変えるとすぐ効く")]
+        [Tooltip("判定に使う値。実行中に変えるとすぐ効く。シーンを作り直すとコードの初期値（CheekRestSettings）に戻るので、決まった値はコードに書く")]
         [SerializeField] CheekRestSettings m_Settings = new CheekRestSettings();
 
         [Tooltip("判定の間隔（秒）。CSV の再生と結果をそろえるため、0.1（1 秒に 10 回）のままにする")]
         [SerializeField] float m_IntervalSeconds = 0.1f;
 
         [Header("デバッグ（発表用ビルドではオフにする）")]
-        [Tooltip("オン: デバッグ用の窓・CSV・印・試験モードを使う。オフ: 窓を隠し、試験モードも切る")]
+        [Tooltip("オン: デバッグ用の窓・CSV・印・試験モードを使う。オフ: 窓を隠し、試験モードも切る。シーンを作り直すと WindowPrototypeBuilder の k_CheekRestDebug の値になる")]
         [SerializeField] bool m_Debug = true;
 
         [Tooltip("起動したときに試験モード（反応しても相談を開かない）にする。デバッグがオフなら使わない")]
