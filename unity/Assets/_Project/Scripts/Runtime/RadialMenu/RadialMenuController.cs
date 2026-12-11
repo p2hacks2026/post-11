@@ -279,7 +279,7 @@ namespace KomariAR.RadialMenu
         static bool IsEnabledItem(int index)
         {
             var item = (Item)index;
-            return item == Item.Browser || item == Item.Consult || item == Item.Whiteboard;
+            return item == Item.Browser || item == Item.Consult || item == Item.Character || item == Item.Whiteboard;
         }
 
         void ResetSectorVisuals()
