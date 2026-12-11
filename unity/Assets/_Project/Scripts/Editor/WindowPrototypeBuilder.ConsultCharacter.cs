@@ -1,5 +1,6 @@
 using System;
 using KomariAR.ConsultCharacter;
+using KomariAR.FistGrab;
 using KomariAR.RadialMenu;
 using Nspire.Character;
 using Nspire.Chat;
@@ -37,7 +38,7 @@ namespace KomariAR.EditorTools
             hatchGo.SetActive(false);   // 相談している間だけ出す
             var hatch = hatchGo.GetComponent<NspireHatch>();
 
-            var window = BuildConsultChatWindow(root.transform, cam, font);
+            var window = BuildConsultChatWindow(root.transform, cam, font, out var windowRoot);
 
             var backend = root.AddComponent<ConsultChatBackend>();
             var session = root.AddComponent<NspireChatSession>();
@@ -52,6 +53,7 @@ namespace KomariAR.EditorTools
             so.FindProperty("m_Bridge").objectReferenceValue = bridge;
             so.FindProperty("m_Hatch").objectReferenceValue = hatch;
             so.FindProperty("m_Window").objectReferenceValue = window;
+            so.FindProperty("m_WindowRoot").objectReferenceValue = windowRoot;
             so.FindProperty("m_Session").objectReferenceValue = session;
             so.FindProperty("m_Backend").objectReferenceValue = backend;
             so.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
@@ -64,11 +66,18 @@ namespace KomariAR.EditorTools
                 Debug.LogWarning("ラジアルメニューが見つからず、メニューからキャラクターを呼べません。");
         }
 
-        /// <summary>キャラのチャット窓。中身は起動時に NspireChatWindow が作る。手の光線とつつきで押せるようにする。</summary>
-        static NspireChatWindow BuildConsultChatWindow(Transform parent, Camera cam, TMP_FontAsset font)
+        /// <summary>
+        /// キャラのチャット窓。中身は起動時に NspireChatWindow が作る。手の光線とつつきで押せるようにする。
+        /// ほかの窓と同じく、根をグーでつかんで動かす・両手で大きさを変える・投げることができる（投げても割れずに止まる）。
+        /// </summary>
+        static NspireChatWindow BuildConsultChatWindow(Transform parent, Camera cam, TMP_FontAsset font, out Transform windowRoot)
         {
-            var go = new GameObject("Consult Chat Window", typeof(RectTransform));
-            go.transform.SetParent(parent, false);
+            var root = new GameObject("Consult Chat Window");
+            root.transform.SetParent(parent, false);
+            windowRoot = root.transform;
+
+            var go = new GameObject("Chat Canvas", typeof(RectTransform));
+            go.transform.SetParent(root.transform, false);
             var canvas = go.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.WorldSpace;
             canvas.worldCamera = cam;
@@ -79,6 +88,17 @@ namespace KomariAR.EditorTools
             window.fontOverride = font;
             window.addGraphicRaycaster = false;   // マウス用は使わない
             window.closeOnCloseButton = false;    // × は相談を閉じる（閉じたら窓も閉じる）
+
+            var grab = AddWindowGrab(root, window.size * window.metersPerUnit, out var box);
+            FistGrabBuilder.AttachToWindowShell(root, grab, null, (RectTransform)go.transform, null, canShatter: false);
+
+            var gate = root.AddComponent<ConsultChatWindowGrab>();
+            var so = new SerializedObject(gate);
+            so.FindProperty("m_Window").objectReferenceValue = window;
+            so.FindProperty("m_Grab").objectReferenceValue = grab;
+            so.FindProperty("m_Collider").objectReferenceValue = box;
+            so.FindProperty("m_Throw").objectReferenceValue = root.GetComponent<WindowThrow>();
+            so.ApplyModifiedPropertiesWithoutUndo();
             return window;
         }
     }
