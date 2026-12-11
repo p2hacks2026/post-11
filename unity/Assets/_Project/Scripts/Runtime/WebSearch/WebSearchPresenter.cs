@@ -1,6 +1,7 @@
 using Inspire.Consult.UI;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
 namespace KomariAR.WebSearch
 {
@@ -9,7 +10,8 @@ namespace KomariAR.WebSearch
     /// - 検索を始めたら、相談ウィンドウの中に「Agent が Web を検索しています」と検索語を出す（ConsultSearchStatus）。
     /// - 結果が届いたら、出典のページを最大 2 枚、該当箇所に印を付けてスクロールした状態で開き、
     ///   画像が役立つ検索では画像と図のページも 1 枚出す（最大 3 枚）。相談ウィンドウには開いた窓の数と短い答えを出す。
-    /// - 窓は相談ウィンドウの左・右・上に出す。2 回目からは同じ窓を使い回し、その回に使わない窓は閉じる。
+    /// - 窓は相談ウィンドウの左・右・上に出す。左右は、ほかの窓と重なるならさらに外へずらす。
+    ///   2 回目からは同じ窓を使い回し、その回に使わない窓は閉じる。
     /// シーンにブラウザを出す WindowSpawner があれば、起動時に自分と WebSearchClient を作る（シーンの作り直しは要らない）。
     /// </summary>
     [DisallowMultipleComponent]
@@ -23,14 +25,23 @@ namespace KomariAR.WebSearch
         const int k_PageSlots = 2;
         const int k_GallerySlot = 2;
 
-        [Tooltip("出典の窓を相談ウィンドウから左右へずらす角度 [度]")]
+        // 出典の窓がほかの窓と重なるときに、さらに外へずらす角度 [度] と試す回数。
+        const float k_SideStepYaw = 12f;
+        const int k_SideTries = 5;
+        // 出すブラウザの窓の半分の幅と高さ [m]（1036 x 788 px、1 px = 0.5 mm）。
+        const float k_PageHalfWidth = 0.26f;
+        const float k_PageHalfHeight = 0.2f;
+        const float k_OverlapMarginDegrees = 1f;
+        static readonly Vector3[] s_Corners = new Vector3[4];
+
+        [Tooltip("出典の窓を相談ウィンドウから左右へずらす角度 [度]（ほかの窓と重なるときはさらに外へ）")]
         [SerializeField] float m_SideYaw = 43f;
         [Tooltip("頭から窓までの水平距離 [m]")]
         [SerializeField, Min(0.2f)] float m_WindowDistance = 0.65f;
         [Tooltip("出典の窓を相談ウィンドウより上げる高さ [m]")]
         [SerializeField] float m_SideRaise = 0.06f;
-        [Tooltip("画像の窓を相談ウィンドウより上げる高さ [m]（窓どうしが重ならない高さ）")]
-        [SerializeField] float m_AboveRaise = 0.34f;
+        [Tooltip("画像の窓を相談ウィンドウより上げる高さ [m]（相談ウィンドウとのあいだを 8 cm ほど空ける）")]
+        [SerializeField] float m_AboveRaise = 0.40f;
         [Tooltip("相談ウィンドウが見つからないときの、目線からの高さ [m]")]
         [SerializeField] float m_FallbackHeight = -0.15f;
         [Tooltip("「検索しています」を出しておく最長の時間 [秒]")]
@@ -221,16 +232,81 @@ namespace KomariAR.WebSearch
             direction.Normalize();
 
             if (slot == k_GallerySlot)
+                return headPosition + direction * m_WindowDistance + Vector3.up * (height + m_AboveRaise);
+
+            // 出典の窓は、ほかの窓（頬杖のデバッグ用の窓など）と重ならない角度まで外へずらす。
+            // どこも重なるときは最初の角度に出す。
+            var side = slot == k_FirstPageSlot ? -1f : 1f;
+            var pageHeight = height + m_SideRaise;
+            var chosen = Quaternion.AngleAxis(side * m_SideYaw, Vector3.up) * direction;
+            for (var i = 0; i < k_SideTries; i++)
             {
-                height += m_AboveRaise;
+                var candidate = Quaternion.AngleAxis(side * (m_SideYaw + i * k_SideStepYaw), Vector3.up) * direction;
+                if (!OverlapsOtherWindow(headPosition, candidate, pageHeight))
+                {
+                    chosen = candidate;
+                    break;
+                }
             }
-            else
-            {
-                var yaw = slot == k_FirstPageSlot ? -m_SideYaw : m_SideYaw;
-                direction = Quaternion.AngleAxis(yaw, Vector3.up) * direction;
-                height += m_SideRaise;
-            }
-            return headPosition + direction * m_WindowDistance + Vector3.up * height;
+            return headPosition + chosen * m_WindowDistance + Vector3.up * pageHeight;
         }
+
+        /// <summary>
+        /// 頭から見て、direction の向きと高さ height に出すブラウザの窓が、いま見えているほかの窓と重なるか。
+        /// 窓どうしの奥行きは違うので、頭から見た左右と上下の角度の範囲で比べる。
+        /// </summary>
+        bool OverlapsOtherWindow(Vector3 headPosition, Vector3 direction, float height)
+        {
+            var halfYaw = Mathf.Atan2(k_PageHalfWidth, m_WindowDistance) * Mathf.Rad2Deg + k_OverlapMarginDegrees;
+            var minPitch = PitchDegrees(height - k_PageHalfHeight, m_WindowDistance) - k_OverlapMarginDegrees;
+            var maxPitch = PitchDegrees(height + k_PageHalfHeight, m_WindowDistance) + k_OverlapMarginDegrees;
+
+            foreach (var window in FindObjectsByType<XRGrabInteractable>(FindObjectsSortMode.None))
+            {
+                // 自分で出した検索の窓どうしは、決めた配置のまま並べる。
+                if (IsSearchWindow(window.gameObject))
+                    continue;
+                var canvas = window.GetComponentInChildren<Canvas>();
+                if (canvas == null || !canvas.isActiveAndEnabled)
+                    continue;
+
+                ((RectTransform)canvas.transform).GetWorldCorners(s_Corners);
+                float yawMin = float.MaxValue, yawMax = float.MinValue;
+                float pitchMin = float.MaxValue, pitchMax = float.MinValue;
+                var inFront = true;
+                foreach (var corner in s_Corners)
+                {
+                    var offset = corner - headPosition;
+                    var flat = Vector3.ProjectOnPlane(offset, Vector3.up);
+                    var yaw = Vector3.SignedAngle(direction, flat, Vector3.up);
+                    // 頭の真上や後ろ側にかかる窓は角度の範囲が決まらないので比べない。
+                    if (flat.sqrMagnitude < 1e-4f || Mathf.Abs(yaw) > 150f)
+                    {
+                        inFront = false;
+                        break;
+                    }
+                    var pitch = PitchDegrees(offset.y, flat.magnitude);
+                    yawMin = Mathf.Min(yawMin, yaw);
+                    yawMax = Mathf.Max(yawMax, yaw);
+                    pitchMin = Mathf.Min(pitchMin, pitch);
+                    pitchMax = Mathf.Max(pitchMax, pitch);
+                }
+                if (inFront && yawMax > -halfYaw && yawMin < halfYaw && pitchMax > minPitch && pitchMin < maxPitch)
+                    return true;
+            }
+            return false;
+        }
+
+        bool IsSearchWindow(GameObject candidate)
+        {
+            foreach (var window in m_Windows)
+            {
+                if (window != null && window.gameObject == candidate)
+                    return true;
+            }
+            return false;
+        }
+
+        static float PitchDegrees(float up, float horizontalDistance) => Mathf.Atan2(up, horizontalDistance) * Mathf.Rad2Deg;
     }
 }
