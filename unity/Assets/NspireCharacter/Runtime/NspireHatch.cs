@@ -245,14 +245,27 @@ namespace Nspire.Character
 
         /// <summary>
         /// 出きっているキャラを、穴の上から delta (world, m) だけ動かす (手で持って動かすときなど)。穴は動かない。
-        /// 帰るときは、まず穴の上へ戻ってから沈む。動かせたかを返す。
+        /// 平面より下へは動かさない (穴のまわりのマスクで隠れるので)。帰るときは、まず穴の上へ戻ってから沈む。
+        /// 実際に動いた量を返す (動かせないときは 0)。
         /// </summary>
-        public bool MoveCharacter(Vector3 delta)
+        public Vector3 MoveCharacter(Vector3 delta)
         {
-            if (!CanMoveCharacter || !character) return false;
-            _away += delta;
-            character.transform.position += delta;
-            return true;
+            if (!CanMoveCharacter || !character) return Vector3.zero;
+            var before = _away;
+            _away = KeepAbovePlane(_away + delta);
+            var moved = _away - before;
+            character.transform.position += moved;
+            return moved;
+        }
+
+        // しっぽの先が平面からこの高さ (m) より下にならないようにする
+        const float k_MinAbovePlane = 0.02f;
+
+        Vector3 KeepAbovePlane(Vector3 away)
+        {
+            float lowest = k_MinAbovePlane - Mathf.Lerp(wallHoverDistance, hoverHeight, Horizontalness);
+            float n = Vector3.Dot(away, transform.up);
+            return n < lowest ? away + transform.up * (lowest - n) : away;
         }
 
         void CloseCore()

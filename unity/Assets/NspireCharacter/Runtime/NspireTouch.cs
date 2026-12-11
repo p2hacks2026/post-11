@@ -245,7 +245,7 @@ namespace Nspire.Character
             // ---- ばね: つままれている間はしっかり、離したらゆれながら戻る ----
             bool held = grabs > 0;
             // 離したら、見えている所 (手の方へ伸びて寄っていた所) にそのまま置く。かたむきと伸びは、その場でぷるんと戻る
-            if (_held && !held && allowDrag && MoveCharacter(_x)) _x = Vector3.zero;
+            if (_held && !held && allowDrag) _x -= MoveCharacter(_x);
             _held = held;
             float w = 2f * Mathf.PI * (held ? 5f : wobbleFrequency), z = held ? 0.85f : wobbleDamping;
             int n = Mathf.Max(1, Mathf.CeilToInt(dt * 180f));
@@ -349,12 +349,12 @@ namespace Nspire.Character
             if (len > keep) MoveCharacter(d * ((len - keep) / len));
         }
 
-        /// <summary>キャラの立つ所を動かす。穴があれば穴に頼む (出きっているときだけ動く)。動かせたかを返す。</summary>
-        bool MoveCharacter(Vector3 delta)
+        /// <summary>キャラの立つ所を動かす。穴があれば穴に頼む (出きっているときだけ動く)。実際に動いた量を返す。</summary>
+        Vector3 MoveCharacter(Vector3 delta)
         {
             if (hatch) return hatch.MoveCharacter(delta);
             character.transform.position += delta;
-            return true;
+            return delta;
         }
 
         // 半分まではそのまま、そこから先はだんだん重くなって max に近づく
