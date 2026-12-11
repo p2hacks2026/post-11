@@ -16,6 +16,9 @@ namespace KomariAR.EditorTools
         public const string ConsultTmpFontPath = Root + "/Fonts/NotoSansJP/NotoSansJP-Dynamic.asset";
         public const string MacDisplayMaterialPath = Root + "/Materials/MacDisplay.mat";
 
+        // 相談を見せるキャラクター（穴から出てくる）
+        public const string NspireHatchPrefabPath = "Assets/NspireCharacter/Prefabs/NspireHatch.prefab";
+
         // 背景(360 度の HDR パノラマ)。画像を差し替えるときは SkyboxTexturePath を変える。
         public const string SkyboxTexturePath = Root + "/Textures/Skybox/meadow_2_8k.hdr";
         public const string SkyboxMaterialPath = Root + "/Materials/Skybox.mat";
