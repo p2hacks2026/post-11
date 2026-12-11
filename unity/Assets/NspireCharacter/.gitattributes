@@ -1,0 +1,2 @@
+# Blender の元データは、直すたびに丸ごと入れ替わるので Git LFS で管理する
+*.blend filter=lfs diff=lfs merge=lfs -text
