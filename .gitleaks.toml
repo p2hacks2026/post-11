@@ -9,3 +9,12 @@ description = "m_LinkedInteractable は LinkedIn の鍵ではない"
 targetRules = ["linkedin-client-secret"]
 regexTarget = "line"
 regexes = ['''m_LinkedInteractable''']
+
+# Exa の API キー（Web 検索）を、変数名や x-api-key の値として直接書いた行を止める。
+# キーは PC の環境変数 EXA_API_KEY だけに置く（pc-inference/README.md「Web 検索を使う」）。
+[[rules]]
+id = "exa-api-key"
+description = "Exa の API キーを値として直接書いている"
+regex = '''(?i)(?:exa[_-]?api[_-]?key|x-api-key)["']?\s*(?:[:=]|,)\s*["']?([0-9a-z][0-9a-z-]{29,})'''
+secretGroup = 1
+keywords = ["exa", "x-api-key"]
