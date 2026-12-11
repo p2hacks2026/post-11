@@ -39,6 +39,22 @@ namespace KomariAR.FistGrab
             Debug.Log($"[KomariAR] RecallableWindow 出し直した: window={gameObject.name}");
         }
 
+        /// <summary>見た目が出ているか。</summary>
+        public bool IsVisible
+        {
+            get
+            {
+                var canvas = GetComponentInChildren<Canvas>(true);
+                return canvas != null && canvas.enabled;
+            }
+        }
+
+        /// <summary>
+        /// 相談は続けたまま、見た目・当たり判定・つかみだけを切り替える。
+        /// 相談をキャラクターで見せている間、同じ会話が2か所に出ないように元の窓を隠すのに使う。
+        /// </summary>
+        public void SetVisibleKeepingConsult(bool visible) => SetVisible(visible);
+
         void SetVisible(bool visible)
         {
             foreach (var canvas in GetComponentsInChildren<Canvas>(true))
