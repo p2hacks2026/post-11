@@ -50,6 +50,11 @@ namespace KomariAR
         Vector2 m_PressPoint;
         Vector2 m_LastPoint;
 
+        // Start より前に LoadHtml されたページ(生成直後の窓に結果を出すとき)
+        string m_PendingHtml;
+        string m_PendingBaseUrl;
+        bool m_Started;
+
 #if UNITY_ANDROID && !UNITY_EDITOR
         AndroidJavaObject m_Java;
         AndroidJavaObject m_PixelBuffer;
@@ -89,7 +94,10 @@ namespace KomariAR
 
         void Start()
         {
-            url = m_HomeUrl;
+            m_Started = true;
+            // 先に HTML を渡されていれば、ホームは読まずにそのページを出す。
+            var initialUrl = m_PendingHtml != null ? string.Empty : m_HomeUrl;
+            url = m_PendingHtml != null ? m_PendingBaseUrl : m_HomeUrl;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
@@ -97,7 +105,7 @@ namespace KomariAR
                 using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
                 using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
                 m_Java = new AndroidJavaObject("com.komariar.web.KomariWebView",
-                    activity, m_TextureWidth, m_TextureHeight, m_CssWidth, m_HomeUrl);
+                    activity, m_TextureWidth, m_TextureHeight, m_CssWidth, initialUrl);
                 m_PixelBuffer = m_Java.Call<AndroidJavaObject>("getPixelBuffer");
                 m_Pixels = AndroidJNI.GetDirectByteBuffer(m_PixelBuffer.GetRawObject());
             }
@@ -107,6 +115,12 @@ namespace KomariAR
                 m_Java = null;
             }
 #endif
+            if (m_PendingHtml != null)
+            {
+                CallJava("loadHtml", m_PendingHtml, m_PendingBaseUrl);
+                m_PendingHtml = null;
+                m_PendingBaseUrl = null;
+            }
             stateChanged?.Invoke();
         }
 
@@ -162,6 +176,23 @@ namespace KomariAR
             if (string.IsNullOrWhiteSpace(target))
                 return;
             CallJava("loadUrl", target.Trim());
+        }
+
+        /// <summary>
+        /// 手元で作った HTML(Web 検索の結果ページ)を表示する。baseUrl はこのページの URL として履歴に残る。
+        /// 生成した直後(Start の前)に呼んでもよい。
+        /// </summary>
+        public void LoadHtml(string html, string baseUrl)
+        {
+            if (string.IsNullOrEmpty(html) || string.IsNullOrEmpty(baseUrl))
+                return;
+            if (!m_Started)
+            {
+                m_PendingHtml = html;
+                m_PendingBaseUrl = baseUrl;
+                return;
+            }
+            CallJava("loadHtml", html, baseUrl);
         }
 
         public void GoHome() => LoadUrl(m_HomeUrl);

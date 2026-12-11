@@ -283,6 +283,21 @@ public class KomariWebView {
         });
     }
 
+    /**
+     * 手元で作った HTML(Web 検索の結果ページ)を表示する。HTTP の読み込みを許さずに済むよう、
+     * ゲートウェイから WebSocket で受け取った HTML をそのまま渡す。
+     * @param baseUrl 履歴と相対リンクの基準にする URL(戻るでこのページに戻れる)
+     */
+    public void loadHtml(final String html, final String baseUrl) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null)
+                    webView.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", baseUrl);
+            }
+        });
+    }
+
     public void goBack() {
         ui.post(new Runnable() {
             @Override

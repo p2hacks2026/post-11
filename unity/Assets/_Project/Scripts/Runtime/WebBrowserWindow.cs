@@ -97,7 +97,10 @@ namespace KomariAR
 
             // 既定のフォントには日本語が入っていないので、タイトルバーにはページ名ではなくサイト名を出す。
             if (m_Window != null)
-                m_Window.title = Uri.TryCreate(m_Web.url, UriKind.Absolute, out var uri) ? uri.Host : "Browser";
+            {
+                var host = Uri.TryCreate(m_Web.url, UriKind.Absolute, out var uri) ? uri.Host : null;
+                m_Window.title = host == WebSearch.WebSearchPresenter.ResultHost ? "Web Search" : host ?? "Browser";
+            }
         }
 
         void RefreshMic()

@@ -37,10 +37,20 @@ namespace KomariAR.Settings
         }
 
         [Serializable]
+        class HealthWebSearch
+        {
+            // JsonUtility は項目がなくても空の値を作るので、PC が検索を止めているときは enabled=false になる。
+            public bool enabled;
+            public bool key;
+            public bool llm;
+        }
+
+        [Serializable]
         class HealthResponse
         {
             public string status;
             public HealthModels models;
+            public HealthWebSearch web_search;
         }
 
         [Header("見た目")]
@@ -73,6 +83,9 @@ namespace KomariAR.Settings
 
         GameObject m_PcCard;
         TMP_Text m_PcStatus;
+        Button m_WebSearchButton;
+        TMP_Text m_WebSearchLabel;
+        TMP_Text m_WebSearchStatus;
 
         GameObject m_NoneCard;
 
@@ -154,6 +167,18 @@ namespace KomariAR.Settings
             var card = SettingsUiFactory.CreateCard("PcCard", m_ContentRect, m_RoundedSprite);
             m_PcCard = card.gameObject;
             m_PcStatus = CreateBody(card, font);
+
+            (m_WebSearchButton, m_WebSearchLabel) = CreateCardButton(card, "WebSearchButton", string.Empty, font);
+            m_WebSearchButton.onClick.AddListener(() =>
+            {
+                var client = WebSearch.WebSearchClient.instance;
+                if (client != null)
+                    client.searchEnabled = !client.searchEnabled;
+                Refresh();
+            });
+            m_WebSearchStatus = CreateBody(card, font);
+            m_WebSearchStatus.fontSize = 21f;
+            m_WebSearchStatus.color = SettingsUiFactory.TextSecondary;
         }
 
         void BuildNoneCard(TMP_FontAsset font)
@@ -231,6 +256,7 @@ namespace KomariAR.Settings
                 case Peer.Windows:
                     m_Heading.text = "Windows の PC につないでいます";
                     m_PcStatus.text = DescribePc(m_PcHealth);
+                    RefreshWebSearch();
                     break;
                 default:
                     m_Heading.text = "どこにもつながっていません";
@@ -262,6 +288,29 @@ namespace KomariAR.Settings
             m_ShowHiddenLabel.text = $"閉じたディスプレイを出し直す（{link.hiddenDisplayCount}）";
             m_HandClickLabel.text = link.handClicks ? "手でクリック：入" : "手でクリック：切";
             SettingsUiFactory.ApplyButtonStyle(m_HandClickButton, link.handClicks);
+        }
+
+        void RefreshWebSearch()
+        {
+            var client = WebSearch.WebSearchClient.instance;
+            var on = client != null && client.searchEnabled;
+            m_WebSearchButton.interactable = client != null;
+            m_WebSearchLabel.text = on ? "Web 検索：入" : "Web 検索：切";
+            SettingsUiFactory.ApplyButtonStyle(m_WebSearchButton, on);
+
+            var search = m_PcHealth?.web_search;
+            string status;
+            if (!on)
+                status = "切のあいだは、相談の内容から検索しません。";
+            else if (search == null || !search.enabled)
+                status = "PC で Web 検索が止まっています（INSPIRE_WEB_SEARCH=off）。";
+            else if (!search.key)
+                status = "PC に Exa の API キー（環境変数 EXA_API_KEY）がありません。";
+            else if (!search.llm)
+                status = "検索用の LLM を準備しています。";
+            else
+                status = "相談の発言から、必要なときに PC が裏で検索します。PC から外へ送るのは検索語だけです。";
+            m_WebSearchStatus.text = status;
         }
 
         static string DescribePc(HealthResponse health)
