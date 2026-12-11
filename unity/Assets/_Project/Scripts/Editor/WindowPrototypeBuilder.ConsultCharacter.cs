@@ -69,6 +69,7 @@ namespace KomariAR.EditorTools
         /// <summary>
         /// キャラのチャット窓。中身は起動時に NspireChatWindow が作る。手の光線とつつきで押せるようにする。
         /// ほかの窓と同じく、根をグーでつかんで動かす・両手で大きさを変える・投げることができる（投げても割れずに止まる）。
+        /// 手を近づけてつかめるのはタイトルバーの帯だけ（ブラウザや Mac の窓と同じ）。中身の上では、近くでもピンチでボタンを押せる。
         /// </summary>
         static NspireChatWindow BuildConsultChatWindow(Transform parent, Camera cam, TMP_FontAsset font, out Transform windowRoot)
         {
@@ -89,7 +90,12 @@ namespace KomariAR.EditorTools
             window.addGraphicRaycaster = false;   // マウス用は使わない
             window.closeOnCloseButton = false;    // × は相談を閉じる（閉じたら窓も閉じる）
 
-            var grab = AddWindowGrab(root, window.size * window.metersPerUnit, out var box);
+            var sizeMeters = window.size * window.metersPerUnit;
+            var grab = AddWindowGrab(root, sizeMeters, out var box);
+            // 当たり判定が手の近くにあると、XRI はピンチの光線を止める。中身のボタンを押せるよう、つかむ所は上の帯だけにする。
+            var gripHeight = NspireChatWindow.TitleBarHeight * window.metersPerUnit;
+            box.size = new Vector3(sizeMeters.x, gripHeight, box.size.z);
+            box.center = new Vector3(0f, (sizeMeters.y - gripHeight) * 0.5f, box.center.z);
             FistGrabBuilder.AttachToWindowShell(root, grab, null, (RectTransform)go.transform, null, canShatter: false);
 
             var gate = root.AddComponent<ConsultChatWindowGrab>();

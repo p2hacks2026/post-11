@@ -91,6 +91,8 @@ namespace Nspire.Chat
         NspireMicState _mic;
 
         const float k_Title = 40f;
+        /// <summary>タイトルバーの高さ (キャンバスの単位)。窓をつかむ所をタイトルバーだけにするときなどに。</summary>
+        public const float TitleBarHeight = k_Title;
         const float k_InputH = 39f;
         const float k_InputMargin = 25f;
         const float k_InputBottom = 20f;
