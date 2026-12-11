@@ -152,36 +152,7 @@ namespace KomariAR.EditorTools
         {
             // ルート: スケール 1 のまま(倍率 0.5〜3 の基準になる)。掴む判定はここに置く。
             var root = new GameObject(name);
-
-            var body = root.AddComponent<Rigidbody>();
-            body.isKinematic = true;
-            body.useGravity = false;
-
-            // 掴む当たり判定。キャンバス面(z=0)より少し奥に置き、ボタンの上では UI のヒットが先に勝つようにする。
-            var box = root.AddComponent<BoxCollider>();
-            box.size = new Vector3(canvasWidth * k_CanvasScale, canvasHeight * k_CanvasScale, 0.01f);
-            box.center = new Vector3(0f, 0f, 0.007f);
-
-            var transformer = root.AddComponent<WindowOwnerScaleTransformer>();
-            transformer.minimumScaleRatio = 0.5f;
-            transformer.maximumScaleRatio = 3f;
-            transformer.minHandDistance = 0.04f;
-
-            var grab = root.AddComponent<XRGrabInteractable>();
-            grab.selectMode = InteractableSelectMode.Multiple; // 両手で同時に掴めるようにする
-            grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
-            grab.useDynamicAttach = true; // 掴んだ位置関係を保つ(手元に吸い付かせない)
-            grab.matchAttachPosition = true;
-            grab.matchAttachRotation = true;
-            grab.snapToColliderVolume = false;
-            grab.farAttachMode = InteractableFarAttachMode.Far; // 遠くから掴んでも手元に引き寄せない
-            grab.trackPosition = true;
-            grab.trackRotation = true;
-            grab.trackScale = true;
-            grab.throwOnDetach = false;
-            grab.smoothPosition = true;
-            grab.smoothRotation = true;
-            grab.addDefaultGrabTransformers = false;
+            var grab = AddWindowGrab(root, new Vector2(canvasWidth, canvasHeight) * k_CanvasScale, out var box);
 
             // キャンバス
             var canvasGo = CreateUIObject("Canvas", root.transform);
@@ -248,6 +219,43 @@ namespace KomariAR.EditorTools
                 body = bodyImage.rectTransform,
                 window = window,
             };
+        }
+
+        /// <summary>
+        /// 窓の根（スケール 1）に、掴んで動かす・両手で大きさを変えるための部品を付ける。sizeMeters は窓の幅と高さ [m]。
+        /// </summary>
+        internal static XRGrabInteractable AddWindowGrab(GameObject root, Vector2 sizeMeters, out BoxCollider box)
+        {
+            var body = root.AddComponent<Rigidbody>();
+            body.isKinematic = true;
+            body.useGravity = false;
+
+            // 掴む当たり判定。キャンバス面(z=0)より少し奥に置き、ボタンの上では UI のヒットが先に勝つようにする。
+            box = root.AddComponent<BoxCollider>();
+            box.size = new Vector3(sizeMeters.x, sizeMeters.y, 0.01f);
+            box.center = new Vector3(0f, 0f, 0.007f);
+
+            var transformer = root.AddComponent<WindowOwnerScaleTransformer>();
+            transformer.minimumScaleRatio = 0.5f;
+            transformer.maximumScaleRatio = 3f;
+            transformer.minHandDistance = 0.04f;
+
+            var grab = root.AddComponent<XRGrabInteractable>();
+            grab.selectMode = InteractableSelectMode.Multiple; // 両手で同時に掴めるようにする
+            grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
+            grab.useDynamicAttach = true; // 掴んだ位置関係を保つ(手元に吸い付かせない)
+            grab.matchAttachPosition = true;
+            grab.matchAttachRotation = true;
+            grab.snapToColliderVolume = false;
+            grab.farAttachMode = InteractableFarAttachMode.Far; // 遠くから掴んでも手元に引き寄せない
+            grab.trackPosition = true;
+            grab.trackRotation = true;
+            grab.trackScale = true;
+            grab.throwOnDetach = false;
+            grab.smoothPosition = true;
+            grab.smoothRotation = true;
+            grab.addDefaultGrabTransformers = false;
+            return grab;
         }
 
         static GameObject BuildWindowPrefab()
