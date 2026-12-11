@@ -155,6 +155,7 @@ namespace Nspire.Character
                 // 穴の上へ戻る途中に呼び戻されたら、その場に留まる
                 _state = State.Opened;
                 _bye = false;
+                _away = KeepAbovePlane(_away);
                 return;
             }
             if (IsOpen) return;
@@ -268,6 +269,8 @@ namespace Nspire.Character
             return n < lowest ? away + transform.up * (lowest - n) : away;
         }
 
+        float ReturnTime(Vector3 away) => Mathf.Clamp(away.magnitude / Mathf.Max(0.01f, returnSpeed), 0.35f, 1.5f);
+
         void CloseCore()
         {
             Init();
@@ -303,7 +306,7 @@ namespace Nspire.Character
                 _state = State.Returning;
                 _timer = 0f;
                 _returnFrom = _away;
-                _returnTime = Mathf.Clamp(_away.magnitude / Mathf.Max(0.01f, returnSpeed), 0.35f, 1.5f);
+                _returnTime = ReturnTime(_away);
                 return;
             }
             var fromPeek = _state == State.Peeking || _state == State.Peeked;
@@ -363,8 +366,16 @@ namespace Nspire.Character
             {
                 fwd = Vector3.ProjectOnPlane(Vector3.down, normal);   // ヒンジ (= -forward) が上の辺に来る
             }
+            var charAt = character ? character.transform.position : Vector3.zero;
             transform.SetPositionAndRotation(point, Quaternion.LookRotation(fwd.normalized, normal));
             if (_state == State.Closed) SnapClosed();
+            else if (_state == State.Returning && character)
+            {
+                // 穴の上へ戻る途中に穴を置き直したら、今いる所から新しい穴の上へ戻り直す (瞬間移動しない)
+                _away = _returnFrom = charAt - EmergedPos();
+                _timer = 0f;
+                _returnTime = ReturnTime(_away);
+            }
         }
 
         /// <summary>開いた直後〜開ききりまでの見た目を t 秒の時点で表示 (エディタでの確認用)。</summary>
