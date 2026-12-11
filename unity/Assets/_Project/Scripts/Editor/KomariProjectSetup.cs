@@ -122,16 +122,32 @@ namespace KomariAR.EditorTools
             EditorUtility.SetDirty(manager);
             EditorUtility.SetDirty(perTarget);
 
-            // PICO 固有設定: ハンドトラッキングとパススルー。ビルド時に AndroidManifest へ反映される。
-            var pico = PXR_ProjectSetting.GetProjectConfig();
-            pico.handTracking = true;
-            pico.handTrackingSupportType = HandTrackingSupport.HandsOnly;
-            pico.videoSeeThrough = true;
-            EditorUtility.SetDirty(pico);
+            ApplyPicoFeatureSettings();
 #else
             Debug.LogWarning("[KomariAR] PICO Unity Integration SDK (com.unity.xr.picoxr) が見つかりません。Packages/manifest.json を確認してください。");
 #endif
         }
+
+#if KOMARI_PICO_SDK
+        /// <summary>
+        /// PICO 固有設定: ハンドトラッキング(手のみ)とパススルー。ビルド時に AndroidManifest へ反映される。
+        /// PICO SDK は Library の無い初回起動などで設定ファイルを読めないと、初期値で上書きする。
+        /// 初期値のままビルドするとコントローラ専用のアプリになるので、ビルド直前にも呼ぶ。
+        /// </summary>
+        /// <returns>設定がずれていて直したら true。</returns>
+        public static bool ApplyPicoFeatureSettings()
+        {
+            var pico = PXR_ProjectSetting.GetProjectConfig();
+            if (pico.handTracking && pico.handTrackingSupportType == HandTrackingSupport.HandsOnly && pico.videoSeeThrough)
+                return false;
+
+            pico.handTracking = true;
+            pico.handTrackingSupportType = HandTrackingSupport.HandsOnly;
+            pico.videoSeeThrough = true;
+            EditorUtility.SetDirty(pico);
+            return true;
+        }
+#endif
 
         /// <summary>
         /// XRI 標準の入力アクションは &lt;MetaAimHand&gt; と &lt;XRHandDevice&gt; にしかバインドされていない。
