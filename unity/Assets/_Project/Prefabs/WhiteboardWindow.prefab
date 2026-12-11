@@ -884,8 +884,10 @@ MonoBehaviour:
   m_VelocitySampleWindowSeconds: 0.2
   m_MinVelocitySegmentSeconds: 0.04
   m_MinAverageSamples: 3
-  m_ReleaseTailWindowSeconds: 0.05
-  m_MinReleaseSpeedRatioOfPeak: 0.5
+  m_ReleaseTailWindowSeconds: 0.08
+  m_MinReleaseSpeedRatioOfPeak: 0.35
+  m_ReleaseRatioPeakCap: 3
+  m_ThrowBeforeLossSeconds: 0.35
   m_MinReleaseSpeedRatioOfMinThrow: 0.6
   m_ThrowSpeedMultiplier: 1.2
   m_WindowSpeedMultiplier: 1.5

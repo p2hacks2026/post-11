@@ -14,6 +14,7 @@ namespace KomariAR.FistGrab
         public float releaseTailWindowSeconds;
         public float minReleaseSpeedRatioOfPeak;
         public float minReleaseSpeedRatioOfMinThrow;
+        public float releaseRatioPeakCap;
         public float throwSpeedMultiplier;
         public float minThrowSpeed;
         public float maxThrowSpeed;
@@ -35,10 +36,13 @@ namespace KomariAR.FistGrab
             minVelocitySegmentSeconds = 0.04f,
             minAverageSamples = 3,
             // 素早く動かしたあと止めてから離した場合に誤って飛ばないよう、
-            // 離す直前（最後の約 50 ms）の速さが最速区間の半分以上かつ minThrowSpeed の 0.6 倍以上のときだけ投げる。
-            releaseTailWindowSeconds = 0.05f,
-            minReleaseSpeedRatioOfPeak = 0.5f,
+            // 離す直前（最後の約 80 ms）の速さが最速区間の 35% 以上かつ minThrowSpeed の 0.6 倍以上のときだけ投げる。
+            // グーを開く判定は少し遅れるので、50 ms・半分では速く振っても離す前に減速して落ちていた（実機 12/11）。
+            releaseTailWindowSeconds = 0.08f,
+            minReleaseSpeedRatioOfPeak = 0.35f,
             minReleaseSpeedRatioOfMinThrow = 0.6f,
+            // 比べる最速区間の速さはここまでにする。実機では 8〜17 m/s の値が出て、離す直前の条件を満たせず落ちていた。
+            releaseRatioPeakCap = 3f,
             // 速度は XRI の smoothPosition を通さないインタラクター（手）の位置から直接取るため、補正倍率は控えめな 1.2 倍にする。
             throwSpeedMultiplier = 1.2f,
             // 普通の移動・配置（0.3〜0.9 m/s 程度）で飛ばないよう、1.0 m/s 以上だけを投げとみなす。
@@ -298,7 +302,7 @@ namespace KomariAR.FistGrab
         }
 
         /// <summary>
-        /// 離す直前（最後の releaseTailWindowSeconds ≒ 50 ms）の平均速度を求める。
+        /// 離す直前（最後の releaseTailWindowSeconds ≒ 80 ms）の平均速度を求める。
         /// 素早く動かしたあと止めてから離したケースを弾くために使用する。
         /// </summary>
         public Vector3 EstimateTailVelocity(float currentTime)
@@ -348,8 +352,8 @@ namespace KomariAR.FistGrab
         }
 
         /// <summary>
-        /// 離した瞬間に呼び出す。最速区間の生速度が minThrowSpeed 以上、かつ離す直前（約 50 ms）の速さが
-        /// 最速区間の半分以上かつ minThrowSpeed の 0.6 倍以上のときだけ倍率を掛けて飛行開始（true）する。
+        /// 離した瞬間に呼び出す。最速区間の生速度が minThrowSpeed 以上、かつ離す直前（約 80 ms）の速さが
+        /// 最速区間（3 m/s まで）の 35% 以上かつ minThrowSpeed の 0.6 倍以上のときだけ倍率を掛けて飛行開始（true）する。
         /// 水平より 20° 以上下向きのときだけ重力を有効化する。
         /// </summary>
         public bool TryLaunch(float releaseTime)
@@ -370,19 +374,54 @@ namespace KomariAR.FistGrab
             lastEstimatedTailVelocity = tailVelocity;
             lastLaunchDownwardAngleDegrees = ComputeDownwardAngleDegrees(peakVelocity);
 
-            var peakSpeed = peakVelocity.magnitude;
-            var tailSpeed = tailVelocity.magnitude;
-            var minTailSpeed = Mathf.Max(
-                peakSpeed * m_Settings.minReleaseSpeedRatioOfPeak,
-                m_Settings.minThrowSpeed * m_Settings.minReleaseSpeedRatioOfMinThrow);
-
-            if (peakSpeed < m_Settings.minThrowSpeed || tailSpeed < minTailSpeed)
+            if (!PassesReleaseRule(peakVelocity.magnitude, tailVelocity.magnitude))
             {
                 lastLaunchVelocity = Vector3.zero;
                 Stop();
                 return false;
             }
 
+            Launch(peakVelocity, speedMultiplier);
+            return true;
+        }
+
+        /// <summary>
+        /// time に離していたら投げられたかを調べ、そのときの最速区間と直前の速度（倍率なし）を返す。
+        /// 手を見失う直前の振りで投げるために、見失った時点で最後の記録の時刻を渡して呼ぶ
+        /// （time より velocitySampleWindowSeconds 以上古い記録は整理されるが、記録の時刻なら RecordSample と同じ）。
+        /// </summary>
+        public bool CanLaunchAt(float time, out Vector3 peakVelocity, out Vector3 tailVelocity)
+        {
+            peakVelocity = EstimatePeakVelocity(time);
+            tailVelocity = EstimateTailVelocity(time);
+            return PassesReleaseRule(peakVelocity.magnitude, tailVelocity.magnitude);
+        }
+
+        /// <summary>CanLaunchAt で得た速度で投げる（記録は捨てる）。</summary>
+        public void LaunchWithVelocity(Vector3 peakVelocity, Vector3 tailVelocity, float speedMultiplier)
+        {
+            m_Samples.Clear();
+            lastEstimatedPeakVelocity = peakVelocity;
+            lastEstimatedTailVelocity = tailVelocity;
+            lastLaunchDownwardAngleDegrees = ComputeDownwardAngleDegrees(peakVelocity);
+            Launch(peakVelocity, speedMultiplier);
+        }
+
+        /// <summary>
+        /// 最速区間の速さが minThrowSpeed 以上で、離す直前の速さが「最速区間（releaseRatioPeakCap まで）の
+        /// minReleaseSpeedRatioOfPeak 倍」と「minThrowSpeed の minReleaseSpeedRatioOfMinThrow 倍」の大きいほう以上か。
+        /// </summary>
+        bool PassesReleaseRule(float peakSpeed, float tailSpeed)
+        {
+            var referencePeak = m_Settings.releaseRatioPeakCap > 0f ? Mathf.Min(peakSpeed, m_Settings.releaseRatioPeakCap) : peakSpeed;
+            var minTailSpeed = Mathf.Max(
+                referencePeak * m_Settings.minReleaseSpeedRatioOfPeak,
+                m_Settings.minThrowSpeed * m_Settings.minReleaseSpeedRatioOfMinThrow);
+            return peakSpeed >= m_Settings.minThrowSpeed && tailSpeed >= minTailSpeed;
+        }
+
+        void Launch(Vector3 peakVelocity, float speedMultiplier)
+        {
             var launchVelocity = peakVelocity * Mathf.Max(0.1f, speedMultiplier);
             var launchSpeed = launchVelocity.magnitude;
             if (launchSpeed > m_Settings.maxThrowSpeed)
@@ -394,7 +433,6 @@ namespace KomariAR.FistGrab
             m_HasStepped = false;
             isGravityActive = lastLaunchDownwardAngleDegrees >= m_Settings.minDownwardAngleForGravityDegrees;
             isFlying = true;
-            return true;
         }
 
         /// <summary>
