@@ -150,7 +150,16 @@ namespace KomariAR.ConsultCharacter
                 m_Backend.SendUtterance(m_Session, utterance);
         }
 
-        void HandleReplyReceived(int turnId, string reply) => m_Backend.Deliver(reply);
+        void HandleReplyReceived(int turnId, string reply)
+        {
+            if (!m_Presenting)
+                return;
+
+            if (m_Backend.IsWaiting)
+                m_Backend.Deliver(reply);
+            else if (!string.IsNullOrWhiteSpace(reply))
+                m_Window.AddAssistantMessage(reply);   // 発話が空で吹き出しを作れなかったターンの返事
+        }
 
         void HandleGenerateInterrupted(int turnId) => m_Backend.Fail(k_InterruptedReply);
 

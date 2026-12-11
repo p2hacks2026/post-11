@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Inspire.Consult.Core;
 using Nspire.Chat;
 
 namespace KomariAR.ConsultCharacter
@@ -56,8 +57,14 @@ namespace KomariAR.ConsultCharacter
             var onDelta = m_OnDelta;
             var onDone = m_OnDone;
             ClearCallbacks();
-            if (!string.IsNullOrEmpty(reply))
-                onDelta?.Invoke(reply);
+            if (string.IsNullOrWhiteSpace(reply))
+            {
+                // 空の返事は吹き出しにできない（チャットは文字のない返事を失敗として扱う）ので、やり直しを促す。
+                onDone?.Invoke(ConsultTexts.TimeoutOrErrorRetry);
+                return;
+            }
+
+            onDelta?.Invoke(reply);
             onDone?.Invoke(null);
         }
 
