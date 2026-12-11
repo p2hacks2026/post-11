@@ -609,17 +609,33 @@ namespace Inspire.Consult
 
         private void HandleUtteranceAccepted(int turnId, string utterance)
         {
-            OnUtteranceAccepted?.Invoke(turnId, utterance);
+            InvokeIsolated(() => OnUtteranceAccepted?.Invoke(turnId, utterance));
         }
 
         private void HandleReplyReceived(int turnId, string reply)
         {
-            OnReplyReceived?.Invoke(turnId, reply);
+            InvokeIsolated(() => OnReplyReceived?.Invoke(turnId, reply));
         }
 
         private void HandleGenerateInterrupted(int turnId)
         {
-            OnGenerateInterrupted?.Invoke(turnId);
+            InvokeIsolated(() => OnGenerateInterrupted?.Invoke(turnId));
+        }
+
+        /// <summary>
+        /// 状態遷移の途中で呼ばれる通知を外へ流す。受け取る側（チャットの見た目など）が例外を投げても、
+        /// 遷移が途中で止まらない（期限が消えたまま Generating に残るなど）よう、ここで受け止める。
+        /// </summary>
+        private void InvokeIsolated(Action notify)
+        {
+            try
+            {
+                notify();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception, this);
+            }
         }
 
         private void HandleDebugSnapshotChanged(ConsultDebugSnapshot snapshot)
