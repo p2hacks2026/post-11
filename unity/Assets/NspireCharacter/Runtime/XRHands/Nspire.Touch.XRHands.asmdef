@@ -1,0 +1,16 @@
+{
+    "name": "Nspire.Touch.XRHands",
+    "rootNamespace": "Nspire.Character",
+    "references": ["Nspire.Character", "Unity.XR.Hands", "Unity.XR.CoreUtils"],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": ["NSPIRE_XR_HANDS"],
+    "versionDefines": [
+        { "name": "com.unity.xr.hands", "expression": "1.1.0", "define": "NSPIRE_XR_HANDS" }
+    ],
+    "noEngineReferences": false
+}
