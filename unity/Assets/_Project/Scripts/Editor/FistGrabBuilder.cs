@@ -56,19 +56,21 @@ namespace KomariAR.EditorTools
         /// CreateWindowShell で作ったウィンドウ土台へ WindowThrow / WindowShatter を付与する。
         /// シーン構築の後半で作られる ConsultWindow にも確実に組み込むために使用する。
         /// 閉じるボタンの有無では割れるかを決めない（closeButton は呼び出し側との互換のために残している）。
+        /// canShatter を false にすると、投げても割れずに止まる。
         /// </summary>
         public static void AttachToWindowShell(
             GameObject root,
             XRGrabInteractable grab,
             FloatingWindow window,
             RectTransform canvasRect,
-            GameObject closeButton)
+            GameObject closeButton,
+            bool canShatter = true)
         {
             if (root == null)
                 return;
 
             var shardMaterial = EnsureShardMaterial();
-            AttachComponents(root, grab, window, canvasRect, shardMaterial);
+            AttachComponents(root, grab, window, canvasRect, shardMaterial, canShatter);
         }
 
         /// <summary>
@@ -223,7 +225,8 @@ namespace KomariAR.EditorTools
             XRGrabInteractable grab,
             FloatingWindow window,
             RectTransform canvasRect,
-            Material shardMaterial)
+            Material shardMaterial,
+            bool canShatter = true)
         {
             if (grab == null)
                 grab = root.GetComponent<XRGrabInteractable>();
@@ -240,12 +243,12 @@ namespace KomariAR.EditorTools
             if (shatter == null)
                 shatter = root.AddComponent<WindowShatter>();
 
-            // 浮いている窓はすべて投げて割れる（閉じるボタンの有無は見ない）。
+            // 浮いている窓は、割れない設定のものを除いて投げて割れる（閉じるボタンの有無は見ない）。
             var shatterSo = new SerializedObject(shatter);
             shatterSo.FindProperty("m_Window").objectReferenceValue = window;
             shatterSo.FindProperty("m_CanvasRect").objectReferenceValue = canvasRect;
             shatterSo.FindProperty("m_ShardMaterial").objectReferenceValue = shardMaterial;
-            shatterSo.FindProperty("m_CanShatter").boolValue = true;
+            shatterSo.FindProperty("m_CanShatter").boolValue = canShatter;
             shatterSo.ApplyModifiedPropertiesWithoutUndo();
 
             // 相談の窓は割れても消さずに隠し、設定の「表示」ページから出し直す。
