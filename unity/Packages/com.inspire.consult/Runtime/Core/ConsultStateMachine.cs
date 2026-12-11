@@ -59,6 +59,8 @@ namespace Inspire.Consult.Core
         public event Action<int, string> OnUtteranceAccepted;
         /// <summary>返事が届いたとき（ターン番号, 返事の文）。</summary>
         public event Action<int, string> OnReplyReceived;
+        /// <summary>返事を作っている途中でユーザーが話し始め、その返事を取りやめたとき（ターン番号）。</summary>
+        public event Action<int> OnGenerateInterrupted;
         public event Action<ConsultDebugSnapshot> OnDebugSnapshotChanged;
 
         public ConsultStateMachine(
@@ -316,6 +318,7 @@ namespace Inspire.Consult.Core
 
             if (State == ConsultState.Transcribing || State == ConsultState.Generating)
             {
+                var wasGenerating = State == ConsultState.Generating;
                 if (!string.IsNullOrEmpty(ActiveJobId))
                 {
                     _inference.SendCancel(new CancelMessage { job_id = ActiveJobId });
@@ -327,6 +330,11 @@ namespace Inspire.Consult.Core
                 _noResponseDeadlineMs = null;
                 State = ConsultState.Listening;
                 _statusText = ConsultTexts.StatusListening;
+                if (wasGenerating)
+                {
+                    OnGenerateInterrupted?.Invoke(CurrentTurnId);
+                }
+
                 NotifyViewChanged();
             }
         }

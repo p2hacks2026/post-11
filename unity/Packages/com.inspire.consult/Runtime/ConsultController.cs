@@ -85,6 +85,8 @@ namespace Inspire.Consult
         public event Action<int, string> OnUtteranceAccepted;
         /// <summary>返事が届いたとき（ターン番号, 返事の文）。</summary>
         public event Action<int, string> OnReplyReceived;
+        /// <summary>返事を作っている途中でユーザーが話し始め、その返事を取りやめたとき（ターン番号）。</summary>
+        public event Action<int> OnGenerateInterrupted;
         public event Action<ConsultDebugSnapshot> OnDebugSnapshotChanged;
 
         private void Awake()
@@ -375,6 +377,7 @@ namespace Inspire.Consult
             _stateMachine.OnTranscriptIntentObserved += HandleTranscriptIntentObserved;
             _stateMachine.OnUtteranceAccepted += HandleUtteranceAccepted;
             _stateMachine.OnReplyReceived += HandleReplyReceived;
+            _stateMachine.OnGenerateInterrupted += HandleGenerateInterrupted;
             _stateMachine.OnDebugSnapshotChanged += HandleDebugSnapshotChanged;
 
             if (_grantConsentOnStart)
@@ -412,6 +415,7 @@ namespace Inspire.Consult
                 _stateMachine.OnTranscriptIntentObserved -= HandleTranscriptIntentObserved;
                 _stateMachine.OnUtteranceAccepted -= HandleUtteranceAccepted;
                 _stateMachine.OnReplyReceived -= HandleReplyReceived;
+                _stateMachine.OnGenerateInterrupted -= HandleGenerateInterrupted;
                 _stateMachine.OnDebugSnapshotChanged -= HandleDebugSnapshotChanged;
                 _stateMachine.Dispose();
                 _stateMachine.OnStopAudioCaptureRequested -= HandleStopAudioCapture;
@@ -611,6 +615,11 @@ namespace Inspire.Consult
         private void HandleReplyReceived(int turnId, string reply)
         {
             OnReplyReceived?.Invoke(turnId, reply);
+        }
+
+        private void HandleGenerateInterrupted(int turnId)
+        {
+            OnGenerateInterrupted?.Invoke(turnId);
         }
 
         private void HandleDebugSnapshotChanged(ConsultDebugSnapshot snapshot)

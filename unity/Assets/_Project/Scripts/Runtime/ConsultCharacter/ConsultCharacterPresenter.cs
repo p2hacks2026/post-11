@@ -16,6 +16,7 @@ namespace KomariAR.ConsultCharacter
     {
         const string k_ConnectionFailedReply = "ごめん、PC につながらないみたい。";
         const string k_MicrophoneUnavailableReply = "ごめん、マイクが使えないみたい。";
+        const string k_InterruptedReply = "ごめん、続きを聞くね。";
 
         [Header("相談の中身")]
         [SerializeField] ConsultWindowBridge m_Bridge = null;
@@ -56,6 +57,7 @@ namespace KomariAR.ConsultCharacter
             m_Controller.OnViewModelChanged += HandleViewModelChanged;
             m_Controller.OnUtteranceAccepted += HandleUtteranceAccepted;
             m_Controller.OnReplyReceived += HandleReplyReceived;
+            m_Controller.OnGenerateInterrupted += HandleGenerateInterrupted;
             m_Window.closePressed += HandleClosePressed;
             m_Hatch.onClosed.AddListener(HandleHatchClosed);
             // 閉じていてもフタは見えるので、相談していない間は穴ごと隠す。
@@ -69,6 +71,7 @@ namespace KomariAR.ConsultCharacter
                 m_Controller.OnViewModelChanged -= HandleViewModelChanged;
                 m_Controller.OnUtteranceAccepted -= HandleUtteranceAccepted;
                 m_Controller.OnReplyReceived -= HandleReplyReceived;
+                m_Controller.OnGenerateInterrupted -= HandleGenerateInterrupted;
             }
             if (m_Window != null)
                 m_Window.closePressed -= HandleClosePressed;
@@ -118,7 +121,8 @@ namespace KomariAR.ConsultCharacter
             switch (state)
             {
                 case ConsultState.Listening:
-                    // 返事が届く前に「聞いています」へ戻った = 時間切れなどでやり直し。届いていれば何もしない。
+                    // 返事が届く前に「聞いています」へ戻った = 時間切れ・エラーでやり直し（本文はやり直しの文）。
+                    // 返事が届いたあとや、話し始めて取りやめたあとは待っていないので何もしない。
                     m_Backend.Fail(viewModel.MainText);
                     break;
                 case ConsultState.ConnectionFailed:
@@ -137,6 +141,8 @@ namespace KomariAR.ConsultCharacter
         }
 
         void HandleReplyReceived(int turnId, string reply) => m_Backend.Deliver(reply);
+
+        void HandleGenerateInterrupted(int turnId) => m_Backend.Fail(k_InterruptedReply);
 
         void HandleClosePressed()
         {
