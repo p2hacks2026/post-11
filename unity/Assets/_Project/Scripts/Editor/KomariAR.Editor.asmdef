@@ -16,7 +16,8 @@
         "com.whisper.unity",
         "Inspire.Consult",
         "Nspire.Character",
-        "Nspire.Chat"
+        "Nspire.Chat",
+        "Nspire.Touch.XRHands"
     ],
     "includePlatforms": [
         "Editor"
