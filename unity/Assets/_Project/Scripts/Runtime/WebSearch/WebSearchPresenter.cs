@@ -263,6 +263,9 @@ namespace KomariAR.WebSearch
 
             foreach (var window in FindObjectsByType<XRGrabInteractable>(FindObjectsSortMode.None))
             {
+                // 隠している窓・閉じているキャラのチャット窓は、つかむ部品を止めているので比べない。
+                if (!window.isActiveAndEnabled)
+                    continue;
                 // 自分で出した検索の窓どうしは、決めた配置のまま並べる。
                 if (IsSearchWindow(window.gameObject))
                     continue;
