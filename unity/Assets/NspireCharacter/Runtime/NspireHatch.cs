@@ -85,7 +85,7 @@ namespace Nspire.Character
         bool _openAfterPeek;      // のぞききる前に Open() が呼ばれた → のぞききってから全部出る
 
         [Header("その他")]
-        [Tooltip("帰るとき、カバンから出した資料をしまわずに空間に残す。残した資料は onWindowsLeft で受け取る")] public bool leaveWindowsOnClose;
+        [Tooltip("帰るとき、カバンから出した資料をしまわずに空間に残す。残した資料は onWindowsLeft で受け取る")] public bool leaveWindowsOnClose = true;
         /// <summary>資料を残して帰るとき、残した GameObject を渡す (つかむ・投げるなどの操作を付ける所)。</summary>
         public event System.Action<System.Collections.Generic.List<GameObject>> onWindowsLeft;
         public bool openOnStart;

@@ -43,7 +43,7 @@ hatch.onSayBye.AddListener(() => PlayVoice("みんな、バイバイ！"));   //
 hatch.SayByeToEveryone();
 ```
 - 流れ: 振り向く (1.4 秒) → `onSayBye` → 手を振る (2.8 秒) → 背を向けたまま沈む → フタが閉じる → `onClosed`。
-- のぞいているだけのときは、全部出てきてから始めます。資料を出しているときは、しまってから始めます。閉じているとき・帰る途中は何もせず `false` を返します。
+- のぞいているだけのときは、全部出てきてから始めます。出ている資料は、その場に残してから始めます (`leaveWindowsOnClose` がオフなら、しまってから)。閉じているとき・帰る途中は何もせず `false` を返します。
 - 向き: 何もしなければユーザーの真反対。見ている人たちの場所が分かるなら `hatch.audience` に入れるとそちらを向きます。壁に置いたときは、反対側が壁なので、ユーザーの方を向いたまま手を振ります。
 - 手を振り終わるまで `hatch.IsSayingBye` が true です。チャットのウィンドウは自動では閉じないので、false になったら閉じてください。
 - 声が長いときは `byeWaveDuration` をのばしてください。
@@ -154,10 +154,9 @@ bag.onWindowShown.AddListener(i => ...);   // i 枚目が出きったとき
 - 取り出し方は、上の辺から先に出て、カバンの口に近いところは細くしぼられたまま曲がって付いてくる (Genie 風)。出きったら一度プルンとゆれます。
 - ウィンドウはユーザーの方を向き続けます。置く位置は `slots` (キャラから見た位置) で、1 枚目はカバンのある側、2 枚目は反対側、3 枚目は頭の上。
 - 中身はテクスチャ (`Texture`) で渡します。UI を出したい場合は RenderTexture に描いて渡してください。
-- ウィンドウを出したまま `hatch.Close()` を呼ぶと、先にカバンにしまってからバイバイして帰ります。
-- **キャラが帰ったあとも資料を空間に残す** (企画書 3.5) ときは、`hatch.leaveWindowsOnClose` をオンにします (初期値はオフ)。残した資料は `onWindowsLeft` で GameObject として渡すので、そこに「つかむ・拡大・投げる」を付けてください。Collider は付いていません。消すときは Destroy。
+- ウィンドウを出したまま `hatch.Close()` を呼ぶと、**資料はその場に残して**バイバイして帰ります (企画書 3.5)。カバンにしまってから帰らせたいときは、`hatch.leaveWindowsOnClose` をオフにします。
+- 残した資料は自動では消えません。`onWindowsLeft` で GameObject として渡すので、アプリ側で「つかむ・拡大・投げる」を付けてください。次に出す資料も同じ位置に出るので、残っている分と重ならないように、動かすか消してください。Collider は付いていません。消すときは Destroy。
   ```csharp
-  hatch.leaveWindowsOnClose = true;
   hatch.onWindowsLeft += windows => { foreach (var w in windows) AddGrab(w); };
   ```
   帰る前に切り離すなら `bag.ReleaseWindows()` (出しきったものだけ。戻り値が同じ GameObject)。

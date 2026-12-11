@@ -87,7 +87,7 @@ MonoBehaviour:
       m_Calls: []
   callMark: {fileID: 7054639294156040375}
   callMarkStay: 0.5
-  leaveWindowsOnClose: 0
+  leaveWindowsOnClose: 1
   openOnStart: 0
   onOpened:
     m_PersistentCalls:
