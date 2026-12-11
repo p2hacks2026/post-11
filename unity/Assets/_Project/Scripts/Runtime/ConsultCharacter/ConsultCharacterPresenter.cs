@@ -79,6 +79,16 @@ namespace KomariAR.ConsultCharacter
                 m_Hatch.onClosed.RemoveListener(HandleHatchClosed);
         }
 
+        void Update()
+        {
+            // 相談の作り直し（推論の切り替えなど）では Idle の通知が来ない。キャラを出したまま残さない。
+            if (m_Presenting && m_Controller.CurrentState == ConsultState.Idle)
+            {
+                m_LastState = ConsultState.Idle;
+                EndPresenting();
+            }
+        }
+
         /// <summary>ラジアルメニューの「キャラクター」: 「！」を出してキャラを呼び、相談を始める。</summary>
         public void CallCharacter()
         {
