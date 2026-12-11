@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 import os
+import re
 import sys
 import time
 from uuid import uuid4
@@ -26,6 +27,7 @@ IMAGE_LINKS_PER_PAGE = 6
 EXCERPT_CHARS = 2400
 KEPT_RESULTS = 20
 REPEAT_WINDOW_SECS = 600
+RESEND_AFTER_SECS = 180
 DEFAULT_MAX_PER_HOUR = 30
 DECIDE_TIMEOUT_SECS = 60
 ANSWER_TIMEOUT_SECS = 180
@@ -52,6 +54,10 @@ DECISION_SCHEMA = {
     "required": ["search", "query"],
 }
 FAILURE_REASONS = {"no_key", "key_rejected", "quota", "network", "no_results", "error"}
+MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+MARKDOWN_MARKS = re.compile(r"(?:^|\s)#{1,6}(?=\s)|-{3,}|\|")
+MARKDOWN_EMPHASIS = re.compile(r"\*\*|__|`")
 
 
 def exa_api_key() -> str | None:
@@ -108,13 +114,20 @@ def is_web_url(value) -> bool:
     return isinstance(value, str) and value.startswith(("https://", "http://")) and len(value) <= 2048
 
 
+def clean_highlight(text: str) -> str:
+    """Drop the Markdown that Exa keeps from tables and headings, so excerpts read as plain text."""
+    text = MARKDOWN_EMPHASIS.sub("", MARKDOWN_LINK.sub(r"\1", MARKDOWN_IMAGE.sub(" ", text)))
+    return " ".join(MARKDOWN_MARKS.sub(" ", text).split())
+
+
 def parse_sources(payload: dict) -> list[Source]:
     sources = []
     for item in payload.get("results") or []:
         if not isinstance(item, dict) or not is_web_url(item.get("url")):
             continue
         highlights = tuple(
-            text.strip() for text in item.get("highlights") or [] if isinstance(text, str) and text.strip()
+            cleaned for text in item.get("highlights") or []
+            if isinstance(text, str) and (cleaned := clean_highlight(text))
         )
         images = []
         extras = item.get("extras") or {}
@@ -151,7 +164,8 @@ class Exa:
             raise SearchFailure("no_key")
         contents = {
             "highlights": {"maxCharacters": HIGHLIGHT_CHARS},
-            "extras": {"richImageLinks": IMAGE_LINKS_PER_PAGE},
+            # Exa leaves richImageLinks empty unless imageLinks is requested as well.
+            "extras": {"imageLinks": IMAGE_LINKS_PER_PAGE, "richImageLinks": IMAGE_LINKS_PER_PAGE},
         }
         try:
             response = await self._post(key, query, contents)
@@ -263,6 +277,7 @@ class WebSearch:
         self.results: OrderedDict[str, SearchRecord] = OrderedDict()
         self.recent_queries: dict[str, str] = {}
         self.search_times: list[float] = []
+        self.last_sent: tuple[str, float] | None = None
 
     @property
     def available(self) -> bool:
@@ -296,7 +311,10 @@ class WebSearch:
             return
         repeated = self.recent_result(query)
         if repeated is not None:
-            await self.broadcast(self.result_message(repeated))
+            # A follow-up turn often yields the same query; do not push the page that was just shown.
+            if self.last_sent is None or self.last_sent[0] != repeated.search_id \
+                    or time.monotonic() - self.last_sent[1] > RESEND_AFTER_SECS:
+                await self.send_result(repeated)
             return
         search_id = uuid4().hex[:12]
         if not self.take_quota():
@@ -316,6 +334,10 @@ class WebSearch:
             return
         record = SearchRecord(search_id, query, answer, sources, render_search_page(query, answer, sources))
         self.keep(record)
+        await self.send_result(record)
+
+    async def send_result(self, record: SearchRecord):
+        self.last_sent = (record.search_id, time.monotonic())
         await self.broadcast(self.result_message(record))
 
     def take_quota(self) -> bool:

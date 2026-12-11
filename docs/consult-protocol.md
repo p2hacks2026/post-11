@@ -197,7 +197,7 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 
 - 相談で返事（`reply`）を送った後に、PC の検索用 LLM が、その発言について Web を調べるかと検索語を決める。積極的に検索する。返事を待たせないよう、判定と検索は返事の後に裏で行い、検索用の llama-server は通常より低い優先度で動かす。
 - 検索は1件ずつ行う。処理中に新しい発言が来たら、まだ処理していない古い発言は捨てて最新の発言だけを待たせる。同じ検索語は10分間、前の結果を送り直す。1時間の検索回数には上限がある（既定30回、環境変数 `INSPIRE_SEARCH_MAX_PER_HOUR`）。
-- 検索は Exa の `POST /search`（`type: "auto"`、上位5件、`userLocation: "JP"`、本文の要点 `highlights` とページ内の画像 `richImageLinks`）。Exa へ送るのは検索語だけ。
+- 検索は Exa の `POST /search`（`type: "auto"`、上位5件、`userLocation: "JP"`、本文の要点 `highlights` とページ内の画像 `imageLinks`・`richImageLinks`。Exa は両方を頼まないと `richImageLinks` を空で返す）。Exa へ送るのは検索語だけ。
 - 検索用 LLM が要点だけを根拠に2〜3文の答えを作り、PC が結果ページ（答え・図表・画像・出典）の HTML を作る。Web から来た文字はすべてエスケープし、http(s) の URL だけをリンクと画像にする。ページはスクリプトを禁じる。
 - PICO は設定の「Web 検索」が入のあいだ `ws://127.0.0.1:8765/v1/search` につなぐ（既定は入）。§3 と同じ `Host` と `Origin` の条件で受理前に検査する。つないでいる PICO がなければ、PC は判定も検索もしない。PICO から送るメッセージはない。
 

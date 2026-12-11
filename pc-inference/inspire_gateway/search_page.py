@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 MAX_IMAGES = 12
 FIGURE_WORDS = re.compile(r"グラフ|図|表|チャート|推移|統計|chart|graph|diagram|figure|table|plot|map", re.IGNORECASE)
 SKIPPED_IMAGES = re.compile(
-    r"logo|icon|favicon|sprite|avatar|badge|button|banner|pixel|spacer|tracking|\.svg(\?|$)|\.gif(\?|$)",
+    r"logo|icon|favicon|sprite|avatar|badge|button|banner|pixel|spacer|tracking|licen[cs]e|cc-zero|cc-by"
+    r"|\.svg(\?|$)|\.gif(\?|$)",
     re.IGNORECASE,
 )
 STYLE = """
@@ -50,9 +51,13 @@ def _url(value: str) -> str:
 def _figures_and_images(sources) -> tuple[list, list]:
     seen = set()
     figures, images = [], []
-    for source in sources:
-        candidates = ([(source.image, source.title)] if source.image else []) + list(source.images)
-        for url, alt in candidates:
+    columns = [([(source.image, source.title)] if source.image else []) + list(source.images) for source in sources]
+    # Take one image per site in turn, so the gallery is not filled by the first page alone.
+    for depth in range(max((len(column) for column in columns), default=0)):
+        for source, column in zip(sources, columns):
+            if depth >= len(column):
+                continue
+            url, alt = column[depth]
             if url in seen or SKIPPED_IMAGES.search(url) or SKIPPED_IMAGES.search(alt or ""):
                 continue
             seen.add(url)
@@ -65,7 +70,7 @@ def _gallery(heading: str, entries) -> str:
     if not entries:
         return ""
     cells = "".join(
-        f'<a href="{_url(url)}"><img src="{_url(url)}" alt="{escape(alt)}" loading="lazy" '
+        f'<a href="{_url(url)}"><img src="{_url(url)}" alt="" loading="lazy" '
         f'referrerpolicy="no-referrer"><span>{escape(alt or _site(page))}</span></a>'
         for url, alt, page in entries
     )
