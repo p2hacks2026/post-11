@@ -14,7 +14,7 @@ namespace Nspire.Character
     [DisallowMultipleComponent]
     public class NspireHatch : MonoBehaviour
     {
-        enum State { Closed, Opening, Opened, Closing, Peeking, Peeked, Emerging, Calling }
+        enum State { Closed, Opening, Opened, Closing, Peeking, Peeked, Emerging, Calling, Returning }
 
         [Header("参照 (ビルダーが自動で設定)")]
         public NspireCharacter character;
@@ -55,6 +55,10 @@ namespace Nspire.Character
         public NspireExpression expressionOnClose = NspireExpression.Nikkori;
         [Tooltip("バイバイしている秒数 (腕を上げ下げする時間を含む)")] public float waveDuration = 2.2f;
         [Tooltip("腕を下ろしてから沈み始めるまで (秒)")] public float waveAfterPause = 0.35f;
+
+        [Header("動かされていたとき (MoveCharacter)")]
+        [Tooltip("穴の上から動かされていたら、帰る前にこの速さで穴の上へ戻る (m/秒)")] public float returnSpeed = 0.6f;
+        [Tooltip("穴の上へ戻るときに、ふわっと浮く高さ (m)")] public float returnHop = 0.03f;
 
         [Header("みんなにバイバイ (SayByeToEveryone)")]
         [Tooltip("見ている人たちのいる所。空なら、ユーザーの反対側を向く")] public Transform audience;
@@ -101,12 +105,14 @@ namespace Nspire.Character
         Vector3 _lidRestPos;
         float _liftNow, _fromLift;
         Vector3 _charBaseScale = Vector3.one;
+        Vector3 _away, _returnFrom;   // 出きったキャラが穴の上から動かされている量 (world, m) / 戻り始めたときの量
+        float _returnTime;
         bool _inited;
         Renderer _maskRenderer;
 
-        /// <summary>閉じていない (のぞいている間も含む)。</summary>
-        public bool IsOpen => _state != State.Closed && _state != State.Closing;
-        public bool IsBusy => _state == State.Opening || _state == State.Closing || _state == State.Peeking || _state == State.Emerging || _state == State.Calling;
+        /// <summary>閉じていない (のぞいている間も含む)。帰るために穴の上へ戻っている間は false。</summary>
+        public bool IsOpen => _state != State.Closed && _state != State.Closing && _state != State.Returning;
+        public bool IsBusy => _state == State.Opening || _state == State.Closing || _state == State.Peeking || _state == State.Emerging || _state == State.Calling || _state == State.Returning;
         /// <summary>のぞいている (顔だけ出している) 途中 / 最中。「！」が出ている間も含む。</summary>
         public bool IsPeeking => _state == State.Peeking || _state == State.Peeked || _state == State.Calling;
         /// <summary>呼ばれて「！」が出ている (まだのぞき始めていない)。</summary>
@@ -116,9 +122,11 @@ namespace Nspire.Character
         /// <summary>のぞいている = 0 〜 出きった = 1。ウィンドウの高さを合わせるときなどに。</summary>
         public float EmergeProgress => Mathf.Clamp01(Mathf.InverseLerp(peekAmount, 1f, _amountNow));
         /// <summary>みんなにバイバイしている途中 (出てくるのを待つ間・振り向き・手振り)。沈み始めたら false。</summary>
-        public bool IsSayingBye => _bye && (_pendingClose || (_state == State.Closing && _timer < 0f));
+        public bool IsSayingBye => _bye && (_pendingClose || _state == State.Returning || (_state == State.Closing && _timer < 0f));
         /// <summary>全部出きっている。</summary>
         public bool IsFullyOut => _state == State.Opened;
+        /// <summary>MoveCharacter で動かせる (全部出きっていて、帰ろうとしていない)。</summary>
+        public bool CanMoveCharacter => _state == State.Opened && !_pendingClose;
 
         float Horizontalness => Mathf.Abs(Vector3.Dot(transform.up, Vector3.up));   // 1 = 床・机, 0 = 壁
         float OpenDuration => Mathf.Max(lidOpenTime, riseDelay + riseTime);
@@ -140,6 +148,14 @@ namespace Nspire.Character
                 _fromOff = _offNow;
                 _fromAmount = peekAmount;
                 if (character) character.peekTarget = 0f;
+                return;
+            }
+            if (_state == State.Returning)
+            {
+                // 穴の上へ戻る途中に呼び戻されたら、その場に留まる
+                _state = State.Opened;
+                _bye = false;
+                _away = KeepAbovePlane(_away);
                 return;
             }
             if (IsOpen) return;
@@ -203,7 +219,7 @@ namespace Nspire.Character
         [ContextMenu("Close")]
         public void Close()
         {
-            if (_state == State.Closing) return;   // もう帰る途中 (みんなにバイバイの途中も含む)
+            if (_state == State.Closing || _state == State.Returning) return;   // もう帰る途中 (みんなにバイバイの途中も含む)
             _bye = false;
             if (_state != State.Opened) _pendingClose = false;   // 出きるのを待っていたバイバイは取り消し
             CloseCore();
@@ -227,6 +243,33 @@ namespace Nspire.Character
 
         [ContextMenu("Say Bye To Everyone")]
         void SayByeMenu() => SayByeToEveryone();
+
+        /// <summary>
+        /// 出きっているキャラを、穴の上から delta (world, m) だけ動かす (手で持って動かすときなど)。穴は動かない。
+        /// 平面より下へは動かさない (穴のまわりのマスクで隠れるので)。帰るときは、まず穴の上へ戻ってから沈む。
+        /// 実際に動いた量を返す (動かせないときは 0)。
+        /// </summary>
+        public Vector3 MoveCharacter(Vector3 delta)
+        {
+            if (!CanMoveCharacter || !character) return Vector3.zero;
+            var before = _away;
+            _away = KeepAbovePlane(_away + delta);
+            var moved = _away - before;
+            character.transform.position += moved;
+            return moved;
+        }
+
+        // しっぽの先が平面からこの高さ (m) より下にならないようにする
+        const float k_MinAbovePlane = 0.02f;
+
+        Vector3 KeepAbovePlane(Vector3 away)
+        {
+            float lowest = k_MinAbovePlane - Mathf.Lerp(wallHoverDistance, hoverHeight, Horizontalness);
+            float n = Vector3.Dot(away, transform.up);
+            return n < lowest ? away + transform.up * (lowest - n) : away;
+        }
+
+        float ReturnTime(Vector3 away) => Mathf.Clamp(away.magnitude / Mathf.Max(0.01f, returnSpeed), 0.35f, 1.5f);
 
         void CloseCore()
         {
@@ -257,6 +300,15 @@ namespace Nspire.Character
                 return;
             }
             _pendingClose = false;
+            if (_state == State.Opened && _away.sqrMagnitude > 1e-6f)
+            {
+                // 穴の上から動かされていたら、まず穴の上へ戻る (戻りきったら、もう一度ここから帰り始める)
+                _state = State.Returning;
+                _timer = 0f;
+                _returnFrom = _away;
+                _returnTime = ReturnTime(_away);
+                return;
+            }
             var fromPeek = _state == State.Peeking || _state == State.Peeked;
             _fromLid = CurrentLid();
             _fromLift = _liftNow;
@@ -314,8 +366,16 @@ namespace Nspire.Character
             {
                 fwd = Vector3.ProjectOnPlane(Vector3.down, normal);   // ヒンジ (= -forward) が上の辺に来る
             }
+            var charAt = character ? character.transform.position : Vector3.zero;
             transform.SetPositionAndRotation(point, Quaternion.LookRotation(fwd.normalized, normal));
             if (_state == State.Closed) SnapClosed();
+            else if (_state == State.Returning && character)
+            {
+                // 穴の上へ戻る途中に穴を置き直したら、今いる所から新しい穴の上へ戻り直す (瞬間移動しない)
+                _away = _returnFrom = charAt - EmergedPos();
+                _timer = 0f;
+                _returnTime = ReturnTime(_away);
+            }
         }
 
         /// <summary>開いた直後〜開ききりまでの見た目を t 秒の時点で表示 (エディタでの確認用)。</summary>
@@ -429,9 +489,24 @@ namespace Nspire.Character
                     onClosed.Invoke();
                 }
             }
+            else if (_state == State.Returning)
+            {
+                _timer += Time.deltaTime;
+                float u = Mathf.Clamp01(_timer / _returnTime);
+                float e = u * u * (3f - 2f * u);
+                float hop = returnHop * Mathf.Sin(u * Mathf.PI) * Mathf.Clamp01(_returnFrom.magnitude / 0.1f);
+                _away = _returnFrom * (1f - e) + Vector3.up * hop;
+                if (character) character.transform.position = EmergedPos() + _away;
+                if (u >= 1f)
+                {
+                    _away = Vector3.zero;
+                    _state = State.Opened;
+                    CloseCore();
+                }
+            }
             else if (_state == State.Opened && character)
             {
-                character.transform.position = EmergedPos();   // 平面が動いてもついていく
+                character.transform.position = EmergedPos() + _away;   // 平面が動いてもついていく (動かされていればその分ずらす)
             }
         }
 
@@ -444,6 +519,7 @@ namespace Nspire.Character
             _amountNow = 0f;
             _offNow = 0f;
             _deep = 1f;
+            _away = Vector3.zero;
             if (character)
             {
                 character.transform.position = HiddenPos();

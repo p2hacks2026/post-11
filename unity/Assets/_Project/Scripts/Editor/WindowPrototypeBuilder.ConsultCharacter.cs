@@ -5,8 +5,10 @@ using Nspire.Character;
 using Nspire.Chat;
 using TMPro;
 using UnityEditor;
+using Unity.XR.CoreUtils;
 using UnityEditor.Events;
 using UnityEngine;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
 using UnityEngine.XR.Interaction.Toolkit.UI;
 using Object = UnityEngine.Object;
 
@@ -62,6 +64,39 @@ namespace KomariAR.EditorTools
                 UnityEventTools.AddPersistentListener(radialMenu.characterRequested, presenter.CallCharacter);
             else
                 Debug.LogWarning("ラジアルメニューが見つからず、メニューからキャラクターを呼べません。");
+
+            BuildCharacterTouch(root, hatch, cam);
+        }
+
+        /// <summary>
+        /// キャラを手で撫でる・押す・つまんで引っ張る（キャラに付いている NspireTouch）に、XR Hands の手の位置を渡す。
+        /// キャラに手が近い間は、その手の遠くを指す光線を止める（後ろの窓をつかまないように）。
+        /// </summary>
+        static void BuildCharacterTouch(GameObject root, NspireHatch hatch, Camera cam)
+        {
+            var touch = hatch.character != null ? hatch.character.GetComponent<NspireTouch>() : null;
+            if (touch == null)
+            {
+                Debug.LogWarning("キャラクターに NspireTouch がないため、手で触れません。");
+                return;
+            }
+
+            var handsFeed = root.AddComponent<NspireXRHandsTouch>();
+            handsFeed.touch = touch;   // キャラは隠れている間もあるので、探させずに渡しておく
+
+            var rig = cam != null ? cam.GetComponentInParent<XROrigin>() : null;
+            var rigGo = rig != null ? rig.gameObject : null;
+            var left = RadialMenuBuilder.FindHandInteractor(rigGo, InteractorHandedness.Left);
+            var right = RadialMenuBuilder.FindHandInteractor(rigGo, InteractorHandedness.Right);
+            if (left == null || right == null)
+                Debug.LogWarning("手の NearFarInteractor が見つからず、キャラに触れている間も光線が出たままになります。");
+
+            var guard = root.AddComponent<CharacterTouchRayGuard>();
+            var so = new SerializedObject(guard);
+            so.FindProperty("m_Touch").objectReferenceValue = touch;
+            so.FindProperty("m_LeftInteractor").objectReferenceValue = left;
+            so.FindProperty("m_RightInteractor").objectReferenceValue = right;
+            so.ApplyModifiedPropertiesWithoutUndo();
         }
 
         /// <summary>キャラのチャット窓。中身は起動時に NspireChatWindow が作る。手の光線とつつきで押せるようにする。</summary>
