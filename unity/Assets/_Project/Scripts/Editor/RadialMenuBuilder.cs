@@ -135,16 +135,23 @@ namespace KomariAR.EditorTools
 
         static NearFarInteractor FindLeftHandInteractor(GameObject rig)
         {
-            if (rig != null)
-            {
-                foreach (var interactor in rig.GetComponentsInChildren<NearFarInteractor>(true))
-                {
-                    if (interactor.handedness == InteractorHandedness.Left && IsUnderHand(interactor.transform, rig.transform))
-                        return interactor;
-                }
-            }
+            var interactor = FindHandInteractor(rig, InteractorHandedness.Left);
+            if (interactor == null)
+                Debug.LogWarning("[KomariAR] RadialMenuBuilder: 左手の NearFarInteractor が見つからないため、メニュー中の無効化をしません。");
+            return interactor;
+        }
 
-            Debug.LogWarning("[KomariAR] RadialMenuBuilder: 左手の NearFarInteractor が見つからないため、メニュー中の無効化をしません。");
+        /// <summary>リグの中の、手（コントローラーではない）の NearFarInteractor。なければ null。</summary>
+        internal static NearFarInteractor FindHandInteractor(GameObject rig, InteractorHandedness handedness)
+        {
+            if (rig == null)
+                return null;
+
+            foreach (var interactor in rig.GetComponentsInChildren<NearFarInteractor>(true))
+            {
+                if (interactor.handedness == handedness && IsUnderHand(interactor.transform, rig.transform))
+                    return interactor;
+            }
             return null;
         }
 
