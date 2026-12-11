@@ -81,6 +81,10 @@ namespace Inspire.Consult
         public event Action<ConsultViewModel> OnViewModelChanged;
         public event Action<ConsultTurnMetrics> OnTurnMetricsRecorded;
         public event Action<int, string> OnTranscriptIntentObserved;
+        /// <summary>発話を文字にして返事を作り始めたとき（ターン番号, 発話の文）。</summary>
+        public event Action<int, string> OnUtteranceAccepted;
+        /// <summary>返事が届いたとき（ターン番号, 返事の文）。</summary>
+        public event Action<int, string> OnReplyReceived;
         public event Action<ConsultDebugSnapshot> OnDebugSnapshotChanged;
 
         private void Awake()
@@ -369,6 +373,8 @@ namespace Inspire.Consult
             _stateMachine.OnStopAudioCaptureRequested += HandleStopAudioCapture;
             _stateMachine.OnTurnMetricsRecorded += HandleTurnMetricsRecorded;
             _stateMachine.OnTranscriptIntentObserved += HandleTranscriptIntentObserved;
+            _stateMachine.OnUtteranceAccepted += HandleUtteranceAccepted;
+            _stateMachine.OnReplyReceived += HandleReplyReceived;
             _stateMachine.OnDebugSnapshotChanged += HandleDebugSnapshotChanged;
 
             if (_grantConsentOnStart)
@@ -404,6 +410,8 @@ namespace Inspire.Consult
                 _stateMachine.OnStartAudioCaptureRequested -= HandleStartAudioCapture;
                 _stateMachine.OnTurnMetricsRecorded -= HandleTurnMetricsRecorded;
                 _stateMachine.OnTranscriptIntentObserved -= HandleTranscriptIntentObserved;
+                _stateMachine.OnUtteranceAccepted -= HandleUtteranceAccepted;
+                _stateMachine.OnReplyReceived -= HandleReplyReceived;
                 _stateMachine.OnDebugSnapshotChanged -= HandleDebugSnapshotChanged;
                 _stateMachine.Dispose();
                 _stateMachine.OnStopAudioCaptureRequested -= HandleStopAudioCapture;
@@ -593,6 +601,16 @@ namespace Inspire.Consult
         private void HandleTranscriptIntentObserved(int turnId, string intent)
         {
             OnTranscriptIntentObserved?.Invoke(turnId, intent);
+        }
+
+        private void HandleUtteranceAccepted(int turnId, string utterance)
+        {
+            OnUtteranceAccepted?.Invoke(turnId, utterance);
+        }
+
+        private void HandleReplyReceived(int turnId, string reply)
+        {
+            OnReplyReceived?.Invoke(turnId, reply);
         }
 
         private void HandleDebugSnapshotChanged(ConsultDebugSnapshot snapshot)

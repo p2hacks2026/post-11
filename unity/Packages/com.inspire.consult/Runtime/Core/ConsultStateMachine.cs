@@ -55,6 +55,10 @@ namespace Inspire.Consult.Core
         public event Action OnStopAudioCaptureRequested;
         public event Action<ConsultTurnMetrics> OnTurnMetricsRecorded;
         public event Action<int, string> OnTranscriptIntentObserved;
+        /// <summary>発話を文字にして返事を作り始めたとき（ターン番号, 発話の文）。</summary>
+        public event Action<int, string> OnUtteranceAccepted;
+        /// <summary>返事が届いたとき（ターン番号, 返事の文）。</summary>
+        public event Action<int, string> OnReplyReceived;
         public event Action<ConsultDebugSnapshot> OnDebugSnapshotChanged;
 
         public ConsultStateMachine(
@@ -467,6 +471,7 @@ namespace Inspire.Consult.Core
             _statusText = ConsultTexts.StatusThinking;
             _jobDeadlineMs = _clock.NowMs + _config.GenerateDeadlineMs + ConsultConfig.ClientDeadlineGraceMs;
             NotifyViewChanged();
+            OnUtteranceAccepted?.Invoke(CurrentTurnId, utteranceText);
 
             _inference.SendGenerate(new GenerateMessage
             {
@@ -521,6 +526,7 @@ namespace Inspire.Consult.Core
                 UpdateDebugSnapshot(_latestDebugSnapshot.WithFallbackLlmMs(fallbackLlmMs));
             }
 
+            OnReplyReceived?.Invoke(turnId, replyText);
             EnterListening(restartNoResponseTimer: true);
 
             _displayTracker.WaitForDisplayComplete(() =>
