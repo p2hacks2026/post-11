@@ -69,6 +69,22 @@ namespace KomariAR
             return SpawnPrefab(m_BrowserPrefab, yawOffsetDegrees, null, m_BrowserDistance, m_BrowserHeightOffset);
         }
 
+        /// <summary>指定した位置にブラウザウィンドウを 1 枚生成する(向きは頭の方へ向ける)。</summary>
+        public FloatingWindow SpawnBrowserAt(Vector3 position)
+        {
+            if (m_BrowserPrefab == null)
+            {
+                Debug.LogWarning("[KomariAR] WindowSpawner: 生成するプレハブが未設定です。", this);
+                return null;
+            }
+            var head = ResolveHead();
+            var headPosition = head != null ? head.position : transform.position;
+            var facing = position - headPosition;
+            if (facing.sqrMagnitude < 1e-6f)
+                facing = Vector3.forward;
+            return Instantiate(m_BrowserPrefab, position, Quaternion.LookRotation(facing.normalized, Vector3.up));
+        }
+
         /// <summary>
         /// 正面を中心に、左右へ扇状に count 枚並べて生成する。
         /// firstSlot を 1 にすると正面(ブラウザの場所)を空けて左右から並べる。

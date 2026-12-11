@@ -50,9 +50,10 @@ namespace KomariAR
         Vector2 m_PressPoint;
         Vector2 m_LastPoint;
 
-        // Start より前に LoadHtml されたページ(生成直後の窓に結果を出すとき)
-        string m_PendingHtml;
-        string m_PendingBaseUrl;
+        // Start より前に頼まれた読み込み(生成直後の窓に検索結果を出すとき)。Java のメソッド名と引数、表示する URL。
+        string m_PendingMethod;
+        object[] m_PendingArgs;
+        string m_PendingUrl;
         bool m_Started;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -95,9 +96,9 @@ namespace KomariAR
         void Start()
         {
             m_Started = true;
-            // 先に HTML を渡されていれば、ホームは読まずにそのページを出す。
-            var initialUrl = m_PendingHtml != null ? string.Empty : m_HomeUrl;
-            url = m_PendingHtml != null ? m_PendingBaseUrl : m_HomeUrl;
+            // 先に読み込みを頼まれていれば、ホームは読まずにそのページを出す。
+            var initialUrl = m_PendingMethod != null ? string.Empty : m_HomeUrl;
+            url = m_PendingMethod != null ? m_PendingUrl : m_HomeUrl;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
@@ -115,11 +116,12 @@ namespace KomariAR
                 m_Java = null;
             }
 #endif
-            if (m_PendingHtml != null)
+            if (m_PendingMethod != null)
             {
-                CallJava("loadHtml", m_PendingHtml, m_PendingBaseUrl);
-                m_PendingHtml = null;
-                m_PendingBaseUrl = null;
+                CallJava(m_PendingMethod, m_PendingArgs);
+                m_PendingMethod = null;
+                m_PendingArgs = null;
+                m_PendingUrl = null;
             }
             stateChanged?.Invoke();
         }
@@ -186,13 +188,31 @@ namespace KomariAR
         {
             if (string.IsNullOrEmpty(html) || string.IsNullOrEmpty(baseUrl))
                 return;
-            if (!m_Started)
+            CallOrDefer(baseUrl, "loadHtml", html, baseUrl);
+        }
+
+        /// <summary>
+        /// ページを開き、読み込みが終わったら fragments の文を探して黄色の印を付け、そこまでスクロールする
+        /// (Web 検索の出典を該当箇所から見せる)。見つからなければページの先頭のまま。生成した直後に呼んでもよい。
+        /// </summary>
+        public void LoadUrlAndMark(string target, string[] fragments)
+        {
+            if (string.IsNullOrWhiteSpace(target))
+                return;
+            var lines = fragments != null ? string.Join("\n", fragments).Replace("\r", " ") : string.Empty;
+            CallOrDefer(target.Trim(), "loadUrlAndMark", target.Trim(), lines);
+        }
+
+        void CallOrDefer(string displayUrl, string method, params object[] args)
+        {
+            if (m_Started)
             {
-                m_PendingHtml = html;
-                m_PendingBaseUrl = baseUrl;
+                CallJava(method, args);
                 return;
             }
-            CallJava("loadHtml", html, baseUrl);
+            m_PendingMethod = method;
+            m_PendingArgs = args;
+            m_PendingUrl = displayUrl;
         }
 
         public void GoHome() => LoadUrl(m_HomeUrl);

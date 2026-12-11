@@ -195,18 +195,19 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 
 ## 14. Web 検索（/v1/search）
 
-- 相談で返事（`reply`）を送った後に、PC の検索用 LLM が、その発言について Web を調べるかと検索語を決める。積極的に検索する。返事を待たせないよう、判定と検索は返事の後に裏で行い、検索用の llama-server は通常より低い優先度で動かす。
+- 相談で返事（`reply`）を送った後に、PC の検索用 LLM が、その発言について Web を調べるか、画像が役立つかと検索語を決める。積極的に検索する。判定には直前の2件（各40字まで）と最新の発言だけを渡し、答えは「なし」「検索：検索語」「画像：検索語」の1行に文法で縛る（JSON より短く、CPU で約2.5秒）。返事を待たせないよう、判定と検索は返事の後に裏で行い、検索用の llama-server は通常より低い優先度で動かす。PICO が `/v1/search` につないだら、検索用 LLM に固定の指示を1回読ませておく。
 - 検索は1件ずつ行う。処理中に新しい発言が来たら、まだ処理していない古い発言は捨てて最新の発言だけを待たせる。同じ検索語は10分間、前の結果を送り直す。1時間の検索回数には上限がある（既定30回、環境変数 `INSPIRE_SEARCH_MAX_PER_HOUR`）。
-- 検索は Exa の `POST /search`（`type: "auto"`、上位5件、`userLocation: "JP"`、本文の要点 `highlights` とページ内の画像 `imageLinks`・`richImageLinks`。Exa は両方を頼まないと `richImageLinks` を空で返す）。Exa へ送るのは検索語だけ。
-- 検索用 LLM が要点だけを根拠に2〜3文の答えを作り、PC が結果ページ（答え・図表・画像・出典）の HTML を作る。Web から来た文字はすべてエスケープし、http(s) の URL だけをリンクと画像にする。ページはスクリプトを禁じる。
+- 検索は Exa の `POST /search`（`type: "auto"`、上位5件、`userLocation: "JP"`、本文の要点 `highlights` とページ内の画像 `imageLinks`・`richImageLinks`。Exa は両方を頼まないと `richImageLinks` を空で返す）と、短い答えの `POST /answer`（`systemPrompt` で日本語の2〜3文を頼む）を同時に呼ぶ（合わせて約1.5秒）。Exa へ送るのは検索語と固定の `systemPrompt` だけ。答えが取れなくても結果は出す。答えの `[1]` などの番号は消す。
+- PC は上位から、要点があり、サイトが重ならず、WebView で表示できる（PDF・YouTube 以外）出典を最大2件選び、要点を文に分けて最大6文（各80字まで）を `pages` に入れる。画像が役立つ判定で画像が2枚以上あるとき、または選べる出典がないときは、画像ページ（図表・画像・答え・出典）の HTML を `html` に入れる。Web から来た文字はすべてエスケープし、http(s) の URL だけをリンクと画像にする。画像ページはスクリプトを禁じる。
 - PICO は設定の「Web 検索」が入のあいだ `ws://127.0.0.1:8765/v1/search` につなぐ（既定は入）。§3 と同じ `Host` と `Origin` の条件で受理前に検査する。つないでいる PICO がなければ、PC は判定も検索もしない。PICO から送るメッセージはない。
 
 | PC → Unity の `type` | 項目 | Unity の動作 |
 |---|---|---|
 | `search_status` | `available`（PC に API キーがあるか） | 接続直後に1回届く。 |
-| `search_started` | `search_id`、`query` | 視線の少し下に「調べています：検索語」と出す。 |
-| `search_result` | `search_id`、`query`、`answer`、`html`、`sources`（`title`、`url` の配列） | ブラウザの窓に `html` を出す（2回目からは同じ窓）。 |
-| `search_failed` | `search_id`、`query`、`reason` | 理由を短く出す。`reason` は `quota`（上限）、`no_key`、`key_rejected`、`network`、`no_results`、`error`。 |
+| `search_started` | `search_id`、`query` | 相談ウィンドウの中に「Agent が Web を検索しています」と検索語を出す。 |
+| `search_result` | `search_id`、`query`、`answer`、`html`（画像ページ。出さないときは空）、`pages`（`title`、`url`、`fragments` の配列）、`sources`（`title`、`url` の配列） | `pages` を相談ウィンドウの左と右の窓で開き、`html` があれば上の窓に出す（最大3枚。2回目からは同じ窓を使い、使わない窓は閉じる）。相談ウィンドウに開いた窓の数と `answer` を出す。 |
+| `search_failed` | `search_id`、`query`、`reason` | 相談ウィンドウに理由を短く出す。`reason` は `quota`（上限）、`no_key`、`key_rejected`、`network`、`no_results`、`error`。 |
 
-- PICO は HTTP の読み込みを許していないので、結果ページは WebSocket で受け取った HTML を WebView に直接渡す（基準 URL は `https://websearch.inspire/<search_id>`）。PC では `http://127.0.0.1:8765/search/<search_id>` で同じページを確認できる（直近20件、ゲートウェイの終了で消える）。
+- 出典の窓は、ページを読み込んだ後に `fragments` の文を空白を無視して探し、見つかった文に黄色の印を付けて、最初の印が画面の上から2割ほどに来るまでスクロールする。文が丸ごと見つからなければ先頭24字で探す。本文が遅れて出るページのために、1.5秒後と3.5秒後にも探す。文は JSON の文字列としてスクリプトに埋め込み、コードとしては扱わない。見つからなければページの先頭のまま。
+- PICO は HTTP の読み込みを許していないので、画像ページは WebSocket で受け取った HTML を WebView に直接渡す（基準 URL は `https://websearch.inspire/<search_id>`）。PC では `http://127.0.0.1:8765/search/<search_id>` で同じページを確認できる（直近20件、ゲートウェイの終了で消える。`html` を送らなかった検索も見られる）。
 - 検索語・答え・結果ページはメモリにだけ置き、ディスク・ログ・Git に書かない。失敗時のログは理由だけで、検索語を含めない。

@@ -1,4 +1,6 @@
-"""The web search result page shown in the PICO browser window.
+"""The web search image page shown in a PICO browser window (and kept for checking on the PC).
+
+Figures and images come first, so the window opens on them; the answer and the sources follow.
 
 Everything from the web is untrusted: text is escaped, only http(s) URLs become links or images,
 and the page carries a CSP that forbids scripts.
@@ -18,11 +20,12 @@ STYLE = """
 :root { color-scheme: light; }
 body { margin: 0; padding: 20px 22px 40px; font-family: system-ui, "Noto Sans JP", sans-serif;
   background: #f6f7f9; color: #1d2433; font-size: 17px; line-height: 1.6; }
-header { font-size: 14px; color: #5b6475; margin-bottom: 6px; }
-h1 { font-size: 21px; margin: 0 0 14px; }
-.answer { background: #fff; border-radius: 14px; padding: 14px 16px; margin-bottom: 20px;
+header { font-size: 14px; color: #5b6475; margin-bottom: -4px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+header b { color: #1d2433; }
+.answer { background: #fff; border-radius: 14px; padding: 14px 16px; margin: 18px 0 0;
   box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-h2 { font-size: 15px; color: #5b6475; margin: 22px 0 10px; }
+h2 { font-size: 15px; color: #5b6475; margin: 18px 0 10px; }
 a { color: inherit; text-decoration: none; }
 .source { display: block; background: #fff; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px;
   box-shadow: 0 1px 3px rgba(0,0,0,.08); }
@@ -34,7 +37,7 @@ a { color: inherit; text-decoration: none; }
 .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .grid a { display: block; background: #fff; border-radius: 10px; overflow: hidden;
   box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-.grid img { width: 100%; height: 150px; object-fit: contain; background: #eef0f3; display: block; }
+.grid img { width: 100%; height: 170px; object-fit: contain; background: #eef0f3; display: block; }
 .grid span { display: block; font-size: 12px; color: #5b6475; padding: 4px 8px; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
 """
@@ -64,6 +67,11 @@ def _figures_and_images(sources) -> tuple[list, list]:
             entry = (url, alt or source.title, source.url)
             (figures if FIGURE_WORDS.search(alt or "") else images).append(entry)
     return figures, images
+
+
+def image_count(sources) -> int:
+    figures, images = _figures_and_images(sources)
+    return min(MAX_IMAGES, len(figures) + len(images))
 
 
 def _gallery(heading: str, entries) -> str:
@@ -104,7 +112,7 @@ def render_search_page(query: str, answer: str, sources) -> str:
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https:; "
         "style-src 'unsafe-inline'\">"
         f"<title>{escape(query)} - Web 検索</title><style>{STYLE}</style></head><body>"
-        f"<header>Web 検索</header><h1>{escape(query)}</h1>{answer_html}"
-        f"{_gallery('図表', figures)}{_gallery('画像', images)}"
+        f"<header>Web 検索：<b>{escape(query)}</b></header>"
+        f"{_gallery('図表', figures)}{_gallery('画像', images)}{answer_html}"
         f"<h2>出典</h2>{''.join(cards)}</body></html>"
     )

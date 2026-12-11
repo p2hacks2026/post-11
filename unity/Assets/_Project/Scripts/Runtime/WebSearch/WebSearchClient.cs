@@ -28,6 +28,15 @@ namespace KomariAR.WebSearch
             public string url;
         }
 
+        /// <summary>そのまま開く出典のページと、ページの中で印を付ける文。</summary>
+        [Serializable]
+        public sealed class SearchPage
+        {
+            public string title;
+            public string url;
+            public string[] fragments;
+        }
+
         [Serializable]
         public sealed class SearchMessage
         {
@@ -35,9 +44,11 @@ namespace KomariAR.WebSearch
             public string search_id;
             public string query;
             public string answer;
+            /// <summary>画像と図のページ。画像が役立たない検索では空。</summary>
             public string html;
             public string reason;
             public bool available;
+            public SearchPage[] pages;
             public SearchSource[] sources;
         }
 
