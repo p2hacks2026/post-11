@@ -26,6 +26,8 @@ RESULT_COUNT = 5
 HIGHLIGHT_CHARS = 500
 IMAGE_LINKS_PER_PAGE = 6
 ANSWER_CHARS = 300
+# The answer usually takes about 1 s; past this the windows open without it.
+ANSWER_TIMEOUT_SECS = 5
 KEPT_RESULTS = 20
 REPEAT_WINDOW_SECS = 600
 RESEND_AFTER_SECS = 180
@@ -252,9 +254,10 @@ class Exa:
         if key is None:
             return ""
         try:
-            response = await self.http.post(EXA_ANSWER_URL, headers={"x-api-key": key}, json={
-                "query": query, "systemPrompt": ANSWER_PROMPT, "userLocation": "JP",
-            })
+            response = await self.http.post(
+                EXA_ANSWER_URL, headers={"x-api-key": key}, timeout=ANSWER_TIMEOUT_SECS,
+                json={"query": query, "systemPrompt": ANSWER_PROMPT, "userLocation": "JP"},
+            )
             answer = response.json().get("answer") if response.is_success else None
         except (httpx.HTTPError, ValueError, AttributeError):
             return ""
