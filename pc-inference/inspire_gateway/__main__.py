@@ -21,8 +21,8 @@ DEFAULT_SEARCH_LLM_THREADS = 4
 SEARCH_LLM_PORT = 8091
 
 
-def check_ports():
-    for port in (8765, 8090, SEARCH_LLM_PORT):
+def check_ports(search: bool):
+    for port in (8765, 8090, *((SEARCH_LLM_PORT,) if search else ())):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", port))
 
@@ -75,15 +75,19 @@ def search_llama_args(port: int) -> list[str]:
     ]
 
 
-def start_search_llama() -> subprocess.Popen | None:
+def search_available() -> bool:
+    """Web search runs only when it is switched on and its model file is in place."""
     if not is_web_search_enabled():
-        return None
-    args = search_llama_args(SEARCH_LLM_PORT)
-    if not Path(args[2]).is_file():
+        return False
+    if not Path(search_llama_args(SEARCH_LLM_PORT)[2]).is_file():
         print("Web 検索用のモデルがないため、Web 検索は使えません。", flush=True)
-        return None
+        return False
+    return True
+
+
+def start_search_llama() -> subprocess.Popen:
     return subprocess.Popen(
-        args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        search_llama_args(SEARCH_LLM_PORT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS,
     )
 
@@ -95,16 +99,17 @@ def main():
     # Uvicorn re-raises Windows console signals after shutdown. Convert
     # Ctrl+Break to a Python interrupt so the subprocess cleanup still runs.
     signal.signal(signal.SIGBREAK, signal.default_int_handler)
-    check_ports()
+    search = search_available()
+    check_ports(search)
     llama = subprocess.Popen(
         llama_args(8090), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    search_llama = start_search_llama()
+    search_llama = start_search_llama() if search else None
     try:
         if args.debug:
             print("デバッグ画面: http://127.0.0.1:8765/debug", flush=True)
-        uvicorn.run(create_app(debug=args.debug), host="127.0.0.1", port=8765,
+        uvicorn.run(create_app(debug=args.debug, search=search), host="127.0.0.1", port=8765,
                     ws="websockets-sansio", access_log=False)
     finally:
         for process in (llama, search_llama):

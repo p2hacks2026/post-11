@@ -93,13 +93,7 @@ namespace KomariAR.WebSearch
             detailRect.offsetMin = new Vector2(42f, 6f);
             detailRect.offsetMax = new Vector2(-12f, -40f);
 
-            var debugArea = activeRect.Find(k_DebugAreaName) as RectTransform;
-            if (debugArea != null)
-            {
-                status.m_DebugArea = debugArea;
-                status.m_DebugDefaultMinY = debugArea.anchorMin.y;
-            }
-
+            status.FindDebugArea();
             background.gameObject.SetActive(false);
             return status;
         }
@@ -150,8 +144,19 @@ namespace KomariAR.WebSearch
             ApplyLayout();
         }
 
+        /// <summary>相談ウィンドウのデバッグ欄を探す。デバッグ欄は表示を初めて切り替えたときに作られるので、見つかるまで探し直す。</summary>
+        void FindDebugArea()
+        {
+            if (m_DebugArea != null || m_Rect == null || m_Rect.parent == null)
+                return;
+            m_DebugArea = m_Rect.parent.Find(k_DebugAreaName) as RectTransform;
+            if (m_DebugArea != null)
+                m_DebugDefaultMinY = m_DebugArea.anchorMin.y;
+        }
+
         void ApplyLayout()
         {
+            FindDebugArea();
             var debugVisible = m_DebugArea != null && m_DebugArea.gameObject.activeSelf;
             var height = debugVisible ? k_CompactHeight : k_FullHeight;
             var top = k_Bottom + height;

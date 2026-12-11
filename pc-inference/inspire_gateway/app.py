@@ -31,13 +31,16 @@ SEARCH_PAGE_HEADERS = {
 
 def create_app(
     inference: Inference | None = None, metrics_dir=None, *, debug: bool = False, port: int = 8765,
-    web_search: WebSearch | None = None,
+    web_search: WebSearch | None = None, search: bool | None = None,
 ) -> FastAPI:
+    """search: whether to run web search (None follows INSPIRE_WEB_SEARCH)."""
     models = dict.fromkeys(("vad", "asr"), inference is not None)
     ready_inference = inference
     work_context = WorkContext()
     active_consultations: set[Consultation] = set()
-    if web_search is None and inference is None and is_web_search_enabled():
+    if search is None:
+        search = is_web_search_enabled()
+    if web_search is None and inference is None and search:
         web_search = WebSearch(Exa(), SearchLlm())
 
     def get_inference():

@@ -48,7 +48,7 @@ UNRENDERABLE_PAGES = re.compile(r"\.pdf(\?|#|$)|//(www\.|m\.)?(youtube\.com|yout
 SENTENCE_END = re.compile(r"\s*(?:\.{3}|…)\s*|(?<=[。！？!?])|(?<=\.)\s+")
 CITATION_MARKS = re.compile(r"\s*\[\d+\]")
 # The model sometimes answers 検索 for a request to see something; these words still ask for the image page.
-VISUAL_WORDS = re.compile(r"写真|画像|図|グラフ|地図|イラスト|見た目|外観|景色")
+VISUAL_WORDS = re.compile(r"写真|画像|図解|図表|図鑑|図で|グラフ|地図|イラスト|見た目|外観|景色")
 WARM_UP_WAIT_SECS = 180
 
 DECIDE_INSTRUCTION = (
@@ -140,6 +140,11 @@ def is_web_url(value) -> bool:
     return isinstance(value, str) and value.startswith(("https://", "http://")) and len(value) <= 2048
 
 
+def is_image_url(value) -> bool:
+    # The search page only loads https images (its CSP), so http images would show as empty tiles.
+    return is_web_url(value) and value.startswith("https://")
+
+
 def clean_highlight(text: str) -> str:
     """Drop the Markdown that Exa keeps from tables and headings, so excerpts read as plain text."""
     text = MARKDOWN_EMPHASIS.sub("", MARKDOWN_LINK.sub(r"\1", MARKDOWN_IMAGE.sub(" ", text)))
@@ -192,18 +197,18 @@ def parse_sources(payload: dict) -> list[Source]:
         images = []
         extras = item.get("extras") or {}
         for entry in extras.get("richImageLinks") or []:
-            if isinstance(entry, dict) and is_web_url(entry.get("url")):
+            if isinstance(entry, dict) and is_image_url(entry.get("url")):
                 alt = entry.get("alt") if isinstance(entry.get("alt"), str) else ""
                 images.append((entry["url"], alt.strip()[:200]))
         for url in extras.get("imageLinks") or []:
-            if is_web_url(url):
+            if is_image_url(url):
                 images.append((url, ""))
         title = item.get("title") if isinstance(item.get("title"), str) else ""
         published = item.get("publishedDate") if isinstance(item.get("publishedDate"), str) else None
         sources.append(Source(
             title=title.strip()[:200] or item["url"], url=item["url"], highlights=highlights,
-            image=item.get("image") if is_web_url(item.get("image")) else None,
-            favicon=item.get("favicon") if is_web_url(item.get("favicon")) else None,
+            image=item.get("image") if is_image_url(item.get("image")) else None,
+            favicon=item.get("favicon") if is_image_url(item.get("favicon")) else None,
             images=tuple(images), published=published[:10] if published else None,
         ))
     return sources
@@ -364,6 +369,7 @@ class WebSearch:
         if not self.subscribers or not utterance.strip():
             return
         self.pending = (utterance, history)
+        self._start_warm_up()
         if self.worker is None or self.worker.done():
             self.worker = asyncio.create_task(self._drain())
 
@@ -409,9 +415,16 @@ class WebSearch:
                                   "reason": reason})
             return
         answer = answer if isinstance(answer, str) else ""
-        html = render_search_page(query, answer, sources)
-        pages = pick_pages(sources)
-        gallery = not pages or (decision.images and image_count(sources) >= MIN_GALLERY_IMAGES)
+        try:
+            html = render_search_page(query, answer, sources)
+            pages = pick_pages(sources)
+            gallery = not pages or (decision.images and image_count(sources) >= MIN_GALLERY_IMAGES)
+        except Exception:
+            # PICO already shows "searching"; end it instead of leaving it on until it times out.
+            LOGGER.warning("Web search page could not be built.")
+            await self.broadcast({"type": "search_failed", "search_id": search_id, "query": query,
+                                  "reason": "error"})
+            return
         record = SearchRecord(search_id, query, answer, sources, html, pages, gallery)
         self.keep(record)
         await self.send_result(record)
@@ -464,8 +477,7 @@ class WebSearch:
     async def serve(self, websocket):
         await websocket.accept()
         self.subscribers.add(websocket)
-        if self.warm_up_task is None and self.available:
-            self.warm_up_task = asyncio.create_task(self._warm_up())
+        self._start_warm_up()
         try:
             await websocket.send_json({"type": "search_status", "available": self.available})
             while True:
@@ -474,6 +486,11 @@ class WebSearch:
                     break
         finally:
             self.subscribers.discard(websocket)
+
+    def _start_warm_up(self):
+        # Once, as soon as PICO is listening and a key is set (the key may be added after startup).
+        if self.warm_up_task is None and self.available:
+            self.warm_up_task = asyncio.create_task(self._warm_up())
 
     async def _warm_up(self):
         try:

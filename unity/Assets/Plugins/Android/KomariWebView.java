@@ -181,6 +181,10 @@ public class KomariWebView {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String scheme = request.getUrl().getScheme();
+                // 印を付けるページから人がリンクで別のページへ移ったら、印付けはやめる
+                // (同意画面など別のサイトで押したときは、元のページに戻るので続ける)。
+                if (request.hasGesture() && request.isForMainFrame() && sameSite(siteOf(view.getUrl()), markSite))
+                    markFragments = null;
                 // intent:// や market:// など、他アプリを開くリンクは無視する。
                 return !("http".equals(scheme) || "https".equals(scheme));
             }
@@ -251,14 +255,23 @@ public class KomariWebView {
         return host;
     }
 
+    /** 同じサイトか(サブドメインの違いは同じとみなす)。 */
+    private static boolean sameSite(String site, String target) {
+        if (site.isEmpty() || target == null || target.isEmpty())
+            return false;
+        return site.equals(target) || site.endsWith("." + target) || target.endsWith("." + site);
+    }
+
     /** UI スレッドで呼ぶ。開いたページで文を探し、見つからなければ間を置いて探し直す。 */
     private void tryMark(final String fragments, String pageUrl) {
         if (webView == null || !fragments.equals(markFragments))
             return;
-        String site = siteOf(pageUrl);
-        // 同意画面など別のサイトへ転送された間は探さない(元のサイトに戻ってきた onPageFinished で探す)。
-        if (site.isEmpty() || !(site.endsWith(markSite) || markSite.endsWith(site)))
+        // 同意画面など別のサイトへ転送された間は探さない。元のサイトに戻ってきた onPageFinished で、
+        // 最初から探し直せるように回数を戻しておく。
+        if (!sameSite(siteOf(pageUrl), markSite)) {
+            markTries = 0;
             return;
+        }
         markTries++;
         webView.evaluateJavascript(MARK_SCRIPT + fragments + ")", new ValueCallback<String>() {
             @Override
@@ -417,6 +430,7 @@ public class KomariWebView {
         ui.post(new Runnable() {
             @Override
             public void run() {
+                markFragments = null;
                 if (webView != null && webView.canGoBack())
                     webView.goBack();
             }
@@ -427,6 +441,7 @@ public class KomariWebView {
         ui.post(new Runnable() {
             @Override
             public void run() {
+                markFragments = null;
                 if (webView != null && webView.canGoForward())
                     webView.goForward();
             }

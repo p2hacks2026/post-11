@@ -10,7 +10,11 @@ import re
 from urllib.parse import urlsplit
 
 MAX_IMAGES = 12
-FIGURE_WORDS = re.compile(r"グラフ|図|表|チャート|推移|統計|chart|graph|diagram|figure|table|plot|map", re.IGNORECASE)
+# 「図」「表」だけの語（図書館・意図・代表・発表など）は図表にしない。
+FIGURE_WORDS = re.compile(
+    r"グラフ|(?<![意合指])図(?!書)|(?<![代発公])表(?!紙)|チャート|推移|統計|chart|graph|diagram|figure|table|plot|map",
+    re.IGNORECASE,
+)
 SKIPPED_IMAGES = re.compile(
     r"logo|icon|favicon|sprite|avatar|badge|button|banner|pixel|spacer|tracking|licen[cs]e|cc-zero|cc-by"
     r"|\.svg(\?|$)|\.gif(\?|$)",
