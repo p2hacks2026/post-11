@@ -25,3 +25,4 @@ Unity Hub の「Add」でこの `unity/` フォルダーを開く。
   シーンを手で編集しても、作り直すと消える。変えるときはこのスクリプトを直す。
 - `Library/`・`Temp/`・`Logs/`・`UserSettings/`・`Builds/` はコミットしない(このフォルダーの `.gitignore` で除外済み)。
 - Mac の画面を PICO に映す機能の Mac 側は `../mac/` にある。
+- キャラクターは `Assets/NspireCharacter/` にある。呼び出し方は、同じ場所の `IMPORT_GUIDE.md` の早見表を参照。
