@@ -39,8 +39,10 @@ class Consultation:
     def __init__(
         self, websocket, inference: Inference | None, record_metric,
         debug_turns: DebugTurns | None = None, work_context: WorkContext | None = None,
+        web_search=None,
     ):
         self.websocket = websocket
+        self.web_search = web_search
         self.inference = inference
         self.record_metric = record_metric
         self.debug_turns = debug_turns
@@ -203,6 +205,11 @@ class Consultation:
                     raise TimeoutError
                 if result is not None:
                     await self._deliver(result, generation, context_generation, intent_debug)
+            if isinstance(message, Generate) and result is not None and self.web_search is not None:
+                # The reply goes out first; the search decides and runs behind it.
+                self.web_search.consider(
+                    message.context.utterance, [entry.model_dump() for entry in message.context.history],
+                )
         except TimeoutError:
             await self.job_error("deadline_exceeded", message.job_id, message.turn_id)
         except Exception:

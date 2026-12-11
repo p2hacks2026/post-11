@@ -17,6 +17,7 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 - Unity は、本人が「マイクを使う」と「相談中の音声をこのPCへ送る」の両方を許可した場合だけ音声を送る。
   送るのは相談パネルを開いている間だけ。ボタンを押す前の音声は取らない。
 - 音声・文字起こし・返信・作業コンテキストの本文は、どちらの側もディスク・ログ・Git に書かない。
+- PC の外へ送るのは、Web 検索（§14）の検索語だけ。発話・文字起こし・独り言・作業コンテキストは送らない。Exa の API キーは PC の環境変数だけに置き、PICO・ログ・Git に出さない。
   計測ログは ID・時刻・文字数などの数値や状態を持つ。セッション終了で相談固有の状態を捨て、LLM のキャッシュを指示文と手本の固定部分だけに戻す。作業コンテキストとして記録する発言の範囲は §12 を参照。
 - ゲートウェイを `--debug` で起動した場合、文字起こし、モデル入力、生出力と返事のデバッグ記録は相談終了後も PC のメモリに最大200ターン分残る。ゲートウェイを終了するか、PC の `/debug` または `/context` の「消去」で消える。
 - PC は相談終了時に、WebSocket の終了を待たせず、固定部分の下ごしらえを行う。失敗時は間隔を空けて最大3回やり直す。すべて失敗したら `models.llm` を `false` にし、次の生成の前に下ごしらえを再試行する。会話の状態を消せるまで新しい生成は止める。ゲートウェイを再起動すると、llama-server も終了し、そのプロセスのメモリが解放される。
@@ -191,3 +192,21 @@ Unity（PICO 4 Ultra / Unity Editor）と、このPCの推論ゲートウェイ�
 | `last_integration` | PC の `/context/state` と同じ `{time, status, elapsed_ms}`、または `null` |
 
 - 未整理・整理済みの発言本文、`last_heard_at`、`dropped` は `state` に含めない。メモの扱いは §2 と §12 に従う。
+
+## 14. Web 検索（/v1/search）
+
+- 相談で返事（`reply`）を送った後に、PC の検索用 LLM が、その発言について Web を調べるかと検索語を決める。積極的に検索する。返事を待たせないよう、判定と検索は返事の後に裏で行い、検索用の llama-server は通常より低い優先度で動かす。
+- 検索は1件ずつ行う。処理中に新しい発言が来たら、まだ処理していない古い発言は捨てて最新の発言だけを待たせる。同じ検索語は10分間、前の結果を送り直す。1時間の検索回数には上限がある（既定30回、環境変数 `INSPIRE_SEARCH_MAX_PER_HOUR`）。
+- 検索は Exa の `POST /search`（`type: "auto"`、上位5件、`userLocation: "JP"`、本文の要点 `highlights` とページ内の画像 `richImageLinks`）。Exa へ送るのは検索語だけ。
+- 検索用 LLM が要点だけを根拠に2〜3文の答えを作り、PC が結果ページ（答え・図表・画像・出典）の HTML を作る。Web から来た文字はすべてエスケープし、http(s) の URL だけをリンクと画像にする。ページはスクリプトを禁じる。
+- PICO は設定の「Web 検索」が入のあいだ `ws://127.0.0.1:8765/v1/search` につなぐ（既定は入）。§3 と同じ `Host` と `Origin` の条件で受理前に検査する。つないでいる PICO がなければ、PC は判定も検索もしない。PICO から送るメッセージはない。
+
+| PC → Unity の `type` | 項目 | Unity の動作 |
+|---|---|---|
+| `search_status` | `available`（PC に API キーがあるか） | 接続直後に1回届く。 |
+| `search_started` | `search_id`、`query` | 視線の少し下に「調べています：検索語」と出す。 |
+| `search_result` | `search_id`、`query`、`answer`、`html`、`sources`（`title`、`url` の配列） | ブラウザの窓に `html` を出す（2回目からは同じ窓）。 |
+| `search_failed` | `search_id`、`query`、`reason` | 理由を短く出す。`reason` は `quota`（上限）、`no_key`、`key_rejected`、`network`、`no_results`、`error`。 |
+
+- PICO は HTTP の読み込みを許していないので、結果ページは WebSocket で受け取った HTML を WebView に直接渡す（基準 URL は `https://websearch.inspire/<search_id>`）。PC では `http://127.0.0.1:8765/search/<search_id>` で同じページを確認できる（直近20件、ゲートウェイの終了で消える）。
+- 検索語・答え・結果ページはメモリにだけ置き、ディスク・ログ・Git に書かない。失敗時のログは理由だけで、検索語を含めない。

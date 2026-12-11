@@ -10,15 +10,19 @@ import uvicorn
 
 from .app import create_app
 from .resources import local_only
+from .web_search import is_web_search_enabled
 
 DEFAULT_LLAMA_SERVER = "bin/llama/llama-server.exe"
 DEFAULT_LLM_MODEL = "models/LFM2.5-1.2B-JP-202606-Q4_K_M.gguf"
 DEFAULT_LLM_THREADS = 4
 DEFAULT_LLM_GPU_LAYERS = 0
+DEFAULT_SEARCH_LLM_MODEL = "models/Qwen3.5-4B-Q4_K_M.gguf"
+DEFAULT_SEARCH_LLM_THREADS = 4
+SEARCH_LLM_PORT = 8091
 
 
 def check_ports():
-    for port in (8765, 8090):
+    for port in (8765, 8090, SEARCH_LLM_PORT):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", port))
 
@@ -58,6 +62,32 @@ def llama_args(port: int) -> list[str]:
     ]
 
 
+def search_llama_args(port: int) -> list[str]:
+    # The search model runs behind the conversation, so it gets its own small slot count
+    # and runs at below-normal priority (see start_search_llama).
+    return [
+        llm_asset_path("INSPIRE_LLM_SERVER", DEFAULT_LLAMA_SERVER),
+        "-m", llm_asset_path("INSPIRE_SEARCH_LLM_MODEL", DEFAULT_SEARCH_LLM_MODEL),
+        "--host", "127.0.0.1", "--port", str(port), "-c", "4096",
+        "-t", llm_int_setting("INSPIRE_SEARCH_LLM_THREADS", DEFAULT_SEARCH_LLM_THREADS),
+        "-ngl", llm_int_setting("INSPIRE_SEARCH_LLM_GPU_LAYERS", DEFAULT_LLM_GPU_LAYERS),
+        "--parallel", "1", "--reasoning", "off", "--offline", "--no-webui",
+    ]
+
+
+def start_search_llama() -> subprocess.Popen | None:
+    if not is_web_search_enabled():
+        return None
+    args = search_llama_args(SEARCH_LLM_PORT)
+    if not Path(args[2]).is_file():
+        print("Web 検索用のモデルがないため、Web 検索は使えません。", flush=True)
+        return None
+    return subprocess.Popen(
+        args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--debug", action="store_true")
@@ -70,15 +100,19 @@ def main():
         llama_args(8090), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     )
+    search_llama = start_search_llama()
     try:
         if args.debug:
             print("デバッグ画面: http://127.0.0.1:8765/debug", flush=True)
         uvicorn.run(create_app(debug=args.debug), host="127.0.0.1", port=8765,
                     ws="websockets-sansio", access_log=False)
     finally:
-        if llama.poll() is None:
-            llama.terminate()
-        llama.wait()
+        for process in (llama, search_llama):
+            if process is not None and process.poll() is None:
+                process.terminate()
+        for process in (llama, search_llama):
+            if process is not None:
+                process.wait()
 
 
 if __name__ == "__main__":

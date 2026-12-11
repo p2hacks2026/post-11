@@ -4,30 +4,41 @@ from contextlib import asynccontextmanager
 from functools import partial
 import logging
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
 import httpx
 import numpy as np
 
 from .context_page import add_context_routes
 from .context_socket import add_context_socket
-from .debug import DebugTurns, add_debug_routes, allows_websocket
+from .debug import NO_STORE, DebugTurns, add_debug_routes, allows_websocket, loopback_guard
 from .listen import Listener, recognize_monologues
 from .metrics import append_metric
 from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
 from .resources import local_only
 from .session import Consultation
+from .web_search import Exa, SearchLlm, WebSearch, is_web_search_enabled
 from .work_context import WorkContext
 
 LOGGER = logging.getLogger(__name__)
+SEARCH_PAGE_HEADERS = {
+    **NO_STORE,
+    "Content-Security-Policy": (
+        "default-src 'none'; img-src https:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+}
 
 
 def create_app(
     inference: Inference | None = None, metrics_dir=None, *, debug: bool = False, port: int = 8765,
+    web_search: WebSearch | None = None,
 ) -> FastAPI:
     models = dict.fromkeys(("vad", "asr"), inference is not None)
     ready_inference = inference
     work_context = WorkContext()
     active_consultations: set[Consultation] = set()
+    if web_search is None and inference is None and is_web_search_enabled():
+        web_search = WebSearch(Exa(), SearchLlm())
 
     def get_inference():
         return ready_inference
@@ -89,6 +100,8 @@ def create_app(
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                if web_search is not None:
+                    await web_search.aclose()
 
     app = FastAPI(lifespan=lifespan)
     debug_turns = DebugTurns() if debug else None
@@ -110,7 +123,13 @@ def create_app(
     @app.get("/health")
     async def health():
         readiness = {**models, "llm": ready_inference is not None and ready_inference.llm_ready}
-        return {"status": "ok" if all(readiness.values()) else "loading", "models": readiness}
+        health = {"status": "ok" if all(readiness.values()) else "loading", "models": readiness}
+        if web_search is not None:
+            # Search is optional: it never holds the consultation readiness back.
+            health["web_search"] = {
+                "enabled": True, "key": web_search.available, "llm": await web_search.llm.is_ready(),
+            }
+        return health
 
     @app.websocket("/v1/consult")
     async def consult(websocket: WebSocket):
@@ -118,7 +137,9 @@ def create_app(
             await websocket.close(code=1008)
             return
         record_metric = partial(append_metric, metrics_dir or local_only() / "metrics")
-        consultation = Consultation(websocket, ready_inference, record_metric, debug_turns, work_context)
+        consultation = Consultation(
+            websocket, ready_inference, record_metric, debug_turns, work_context, web_search,
+        )
         active_consultations.add(consultation)
         work_context.consultation_opened()
         try:
@@ -135,6 +156,27 @@ def create_app(
             await websocket.close(code=1008)
             return
         await Listener(websocket, ready_inference, work_context).run()
+
+    require_loopback = loopback_guard(port)
+
+    @app.websocket("/v1/search")
+    async def search(websocket: WebSocket):
+        if web_search is None or not allows_websocket(websocket, port):
+            await websocket.close(code=1008)
+            return
+        try:
+            await web_search.serve(websocket)
+        except WebSocketDisconnect:
+            pass
+
+    @app.get("/search/{search_id}", include_in_schema=False)
+    async def search_page(search_id: str, request: Request):
+        # Lets the PC check what PICO was shown. PICO itself receives the page over /v1/search.
+        require_loopback(request)
+        record = web_search.results.get(search_id) if web_search is not None else None
+        if record is None:
+            raise HTTPException(status_code=404)
+        return HTMLResponse(record.html, headers=SEARCH_PAGE_HEADERS)
 
     return app
 
