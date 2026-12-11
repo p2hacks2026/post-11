@@ -24,6 +24,8 @@ namespace KomariAR.ConsultCharacter
         [Header("見た目")]
         [SerializeField] NspireHatch m_Hatch = null;
         [SerializeField] NspireChatWindow m_Window = null;
+        [Tooltip("チャット窓の根（つかんで動かす所）。空なら窓そのものを置く")]
+        [SerializeField] Transform m_WindowRoot = null;
         [SerializeField] NspireChatSession m_Session = null;
         [SerializeField] ConsultChatBackend m_Backend = null;
 
@@ -257,7 +259,8 @@ namespace KomariAR.ConsultCharacter
             // 表は -Z 側なので、+Z を頭と反対へ向ける。
             var away = Vector3.ProjectOnPlane(position - head.position, Vector3.up);
             var rotation = Quaternion.LookRotation(away.sqrMagnitude > 1e-4f ? away.normalized : toHatch, Vector3.up);
-            m_Window.transform.SetPositionAndRotation(position, rotation);
+            var windowRoot = m_WindowRoot != null ? m_WindowRoot : m_Window.transform;
+            windowRoot.SetPositionAndRotation(position, rotation);
         }
 
         Transform ResolveHead()
