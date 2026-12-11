@@ -28,6 +28,14 @@ namespace KomariAR.EditorTools
                 return false;
             }
 
+#if KOMARI_PICO_SDK
+            if (KomariProjectSetup.ApplyPicoFeatureSettings())
+            {
+                AssetDatabase.SaveAssets();
+                Debug.LogWarning("[KomariAR] PICO の設定(ハンドトラッキング・パススルー)が初期値に戻っていたので直してからビルドします。");
+            }
+#endif
+
             Directory.CreateDirectory(Path.GetDirectoryName(KomariPaths.ApkOutputPath));
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
