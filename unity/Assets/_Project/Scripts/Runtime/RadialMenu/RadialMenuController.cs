@@ -47,6 +47,8 @@ namespace KomariAR.RadialMenu
         [SerializeField] NearFarInteractor m_LeftInteractor = null;
         [Tooltip("左上の「ホワイトボード」を決めたときに呼ぶ")]
         public UnityEvent whiteboardRequested = new UnityEvent();
+        [Tooltip("「キャラクター」を決めたときに呼ぶ")]
+        public UnityEvent characterRequested = new UnityEvent();
 
         [Header("選び方")]
         [Tooltip("中心からのずれがこれ未満の間は何も選ばない [m]")]
@@ -214,8 +216,12 @@ namespace KomariAR.RadialMenu
                     PlayPop();
                     whiteboardRequested.Invoke();
                     break;
+                case Item.Character:
+                    PlayPop();
+                    characterRequested.Invoke();
+                    break;
                 default:
-                    // キャラクター（準備中）と空きの扇は何もしない（音も鳴らさない）。
+                    // 空きの扇は何もしない（音も鳴らさない）。
                     break;
             }
         }
