@@ -287,16 +287,13 @@ namespace KomariAR
         /// </summary>
         public void ShowAndOpenConsult()
         {
-            // 相談中に隠れているのはキャラクターで相談を見せている間なので、出し直さない。
-            var isIdle = m_Controller == null || m_Controller.CurrentState == ConsultState.Idle;
-
             // RecallableWindow は隠すときに Canvas を無効にするので、それで隠れているかを見る。
             var recallable = GetComponentInParent<FistGrab.RecallableWindow>();
             var canvas = GetComponentInChildren<Canvas>(true);
-            if (isIdle && recallable != null && canvas != null && !canvas.enabled)
+            if (recallable != null && canvas != null && !canvas.enabled)
                 recallable.ShowInFront();
 
-            if (m_Controller != null && isIdle)
+            if (m_Controller != null && m_Controller.CurrentState == ConsultState.Idle)
                 m_Controller.OpenConsult();
         }
 

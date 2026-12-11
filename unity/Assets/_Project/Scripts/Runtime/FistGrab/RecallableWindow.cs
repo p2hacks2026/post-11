@@ -23,17 +23,25 @@ namespace KomariAR.FistGrab
         public void Hide()
         {
             // 相談の途中で割れたときは相談を閉じる（見えないまま音を PC へ送り続けないように）。
-            var consult = GetComponentInChildren<Inspire.Consult.ConsultController>(true);
-            if (consult != null && consult.CurrentState != Inspire.Consult.Core.ConsultState.Idle)
+            var consult = FindActiveConsult();
+            if (consult != null)
                 consult.CloseConsult();
 
             SetVisible(false);
             Debug.Log($"[KomariAR] RecallableWindow 隠した: window={gameObject.name}");
         }
 
-        /// <summary>頭の正面へ置き直して表示する（設定の「表示」ページのボタンから呼ばれる）。</summary>
+        /// <summary>頭の正面へ置き直して表示する（設定の「表示」ページや相談を開くときに呼ばれる）。</summary>
         public void ShowInFront()
         {
+            // 相談中に隠れているのは、キャラクターで相談を見せている間だけ（割れたときは相談を閉じる）。
+            // 同じ会話が2か所に出ないよう、相談が終わって窓が戻るまでは出し直さない。
+            if (FindActiveConsult() != null)
+            {
+                Debug.Log($"[KomariAR] RecallableWindow 相談中なので出し直さない: window={gameObject.name}");
+                return;
+            }
+
             PlaceInFrontOfHead();
             SetVisible(true);
             Debug.Log($"[KomariAR] RecallableWindow 出し直した: window={gameObject.name}");
@@ -54,6 +62,13 @@ namespace KomariAR.FistGrab
         /// 相談をキャラクターで見せている間、同じ会話が2か所に出ないように元の窓を隠すのに使う。
         /// </summary>
         public void SetVisibleKeepingConsult(bool visible) => SetVisible(visible);
+
+        /// <summary>この窓の相談が進んでいれば、その相談。していなければ null。</summary>
+        Inspire.Consult.ConsultController FindActiveConsult()
+        {
+            var consult = GetComponentInChildren<Inspire.Consult.ConsultController>(true);
+            return consult != null && consult.CurrentState != Inspire.Consult.Core.ConsultState.Idle ? consult : null;
+        }
 
         void SetVisible(bool visible)
         {
