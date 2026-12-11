@@ -410,6 +410,7 @@ namespace KomariAR.EditorTools
             var shell = CreateWindowShell("ConsultWindow", ConsultWindowFactory.WindowWidth, ConsultWindowFactory.WindowHeight, rounded);
             var consultWindow = ConsultWindowFactory.BuildAndPlace(shell.root, shell.body, shell.window, rounded, cam, voice);
             BuildCheekRest(consultWindow, cam, voice);
+            BuildConsultCharacter(consultWindow, cam);
         }
 
         /// <summary>左右ハンドの Near-Far Interactor の遠距離光線を手の向きより下へ傾ける。</summary>

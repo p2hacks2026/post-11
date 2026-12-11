@@ -10,7 +10,9 @@
         "UnityEngine.UI",
         "Unity.XR.PICO",
         "com.whisper.unity",
-        "Inspire.Consult"
+        "Inspire.Consult",
+        "Nspire.Character",
+        "Nspire.Chat"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

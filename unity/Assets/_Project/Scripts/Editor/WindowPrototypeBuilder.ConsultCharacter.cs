@@ -1,0 +1,85 @@
+using System;
+using KomariAR.ConsultCharacter;
+using KomariAR.RadialMenu;
+using Nspire.Character;
+using Nspire.Chat;
+using TMPro;
+using UnityEditor;
+using UnityEditor.Events;
+using UnityEngine;
+using UnityEngine.XR.Interaction.Toolkit.UI;
+using Object = UnityEngine.Object;
+
+namespace KomariAR.EditorTools
+{
+    public static partial class WindowPrototypeBuilder
+    {
+        /// <summary>
+        /// 相談をキャラクターで見せる部品（穴とキャラ・チャット窓・つなぎ役）をシーンに作り、
+        /// ラジアルメニューの「キャラクター」につなぐ。位置は相談を始めるときに ConsultCharacterPresenter が頭の前へ置く。
+        /// </summary>
+        static void BuildConsultCharacter(GameObject consultWindow, Camera cam)
+        {
+            var bridge = consultWindow.GetComponent<ConsultWindowBridge>();
+            if (bridge == null)
+                throw new InvalidOperationException("相談の窓に ConsultWindowBridge がありません。");
+            var hatchPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(KomariPaths.NspireHatchPrefabPath);
+            if (hatchPrefab == null)
+                throw new InvalidOperationException($"キャラクターのプレハブがありません: {KomariPaths.NspireHatchPrefabPath}");
+            var font = ConsultFontUtility.EnsureNotoSansJpFontAsset();
+            if (font == null)
+                throw new InvalidOperationException("Noto Sans JP の TMP フォントを用意できませんでした。");
+
+            var root = new GameObject("Consult Character");
+
+            var hatchGo = (GameObject)PrefabUtility.InstantiatePrefab(hatchPrefab);
+            hatchGo.transform.SetParent(root.transform, false);
+            hatchGo.SetActive(false);   // 相談している間だけ出す
+            var hatch = hatchGo.GetComponent<NspireHatch>();
+
+            var window = BuildConsultChatWindow(root.transform, cam, font);
+
+            var backend = root.AddComponent<ConsultChatBackend>();
+            var session = root.AddComponent<NspireChatSession>();
+            session.window = window;
+            session.backend = backend;
+            session.fallbackBackend = null;   // 相談の返事だけを出す（決まり文句の返事は混ぜない）
+            session.character = hatch.character;
+            session.hatch = hatch;
+
+            var presenter = root.AddComponent<ConsultCharacterPresenter>();
+            var so = new SerializedObject(presenter);
+            so.FindProperty("m_Bridge").objectReferenceValue = bridge;
+            so.FindProperty("m_Hatch").objectReferenceValue = hatch;
+            so.FindProperty("m_Window").objectReferenceValue = window;
+            so.FindProperty("m_Session").objectReferenceValue = session;
+            so.FindProperty("m_Backend").objectReferenceValue = backend;
+            so.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            var radialMenu = Object.FindFirstObjectByType<RadialMenuController>(FindObjectsInactive.Include);
+            if (radialMenu != null)
+                UnityEventTools.AddPersistentListener(radialMenu.characterRequested, presenter.CallCharacter);
+            else
+                Debug.LogWarning("ラジアルメニューが見つからず、メニューからキャラクターを呼べません。");
+        }
+
+        /// <summary>キャラのチャット窓。中身は起動時に NspireChatWindow が作る。手の光線とつつきで押せるようにする。</summary>
+        static NspireChatWindow BuildConsultChatWindow(Transform parent, Camera cam, TMP_FontAsset font)
+        {
+            var go = new GameObject("Consult Chat Window", typeof(RectTransform));
+            go.transform.SetParent(parent, false);
+            var canvas = go.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.WorldSpace;
+            canvas.worldCamera = cam;
+            go.AddComponent<TrackedDeviceGraphicRaycaster>();
+
+            var window = go.AddComponent<NspireChatWindow>();
+            window.title = "相談";
+            window.fontOverride = font;
+            window.addGraphicRaycaster = false;   // マウス用は使わない
+            window.closeOnCloseButton = false;    // × は相談を閉じる（閉じたら窓も閉じる）
+            return window;
+        }
+    }
+}
