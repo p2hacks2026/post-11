@@ -167,7 +167,8 @@ namespace KomariAR
         const string k_MonologueStoppedWithCodeFormat = "記録を止めました（{0}）";
         const float k_MonologueStopErrorDisplaySeconds = 5f;
         const string k_ConsentPromptMessage =
-            "マイクを使い、話した声をこのPCへ送って文字にします（独り言の記録と相談）。\n周りの人の声も入ることがあります。";
+            "マイクを使い、話した声をこのPCへ送って文字にします（独り言の記録と相談）。" +
+            "映している PC の画面も、約1分ごとにこのPCで読み取ります。\n周りの人の声も入ることがあります。";
         const string k_ConsentPromptAcceptLabel = "同意する";
         const string k_ConsentPromptDeclineLabel = "同意しない";
 

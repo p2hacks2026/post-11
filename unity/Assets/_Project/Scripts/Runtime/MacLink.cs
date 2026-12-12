@@ -81,6 +81,8 @@ namespace KomariAR
         public bool isConnected => m_Connected;
         public bool canAddDisplay => m_Connected && m_List.canAdd && m_List.screenAccess;
         public int displayCount => m_Windows.Count;
+        /// <summary>いま開いているディスプレイのウィンドウ。</summary>
+        public IReadOnlyCollection<MacDisplaySurface> windows => m_Windows.Values;
         /// <summary>Mac から届いたディスプレイの枚数(閉じて隠したものも含む)。</summary>
         public int macDisplayCount => m_List.displays.Length;
         /// <summary>閉じて隠している(仮想ではない)ディスプレイの枚数。</summary>

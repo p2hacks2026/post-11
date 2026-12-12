@@ -25,8 +25,10 @@ MAX_SUMMARY_FIELD_CHARS = 200
 MAX_SUMMARY_LIST_ITEMS = 8
 MAX_SUMMARY_ITEM_CHARS = 60
 SENTENCE_BOUNDARY = re.compile(r"[。！？!?\n]+|\.(?=\s|$)")
-StatementSource = Literal["monologue", "consult_user", "consult_ai"]
-STATEMENT_LABELS = {"monologue": "独り言", "consult_user": "相談（本人）", "consult_ai": "相談（AI）"}
+StatementSource = Literal["monologue", "consult_user", "consult_ai", "screen"]
+STATEMENT_LABELS = {
+    "monologue": "独り言", "consult_user": "相談（本人）", "consult_ai": "相談（AI）", "screen": "画面",
+}
 
 
 def utc_now() -> str:
