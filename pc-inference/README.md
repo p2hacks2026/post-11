@@ -22,11 +22,11 @@ Set-Location pc-inference
 ## PICO を USB でつなぐ
 
 1. PICO の USB デバッグを有効にして PC につなぎ、端末側でデバッグを許可します。
-2. `pc-inference` で `./Start-Gateway.ps1 -AdbReverse` を実行します。スクリプトが `adb reverse tcp:8765 tcp:8765` を設定します。
+2. `pc-inference` で `./Start-Gateway.ps1 -AdbReverse` を実行します。スクリプトが `adb reverse tcp:8765 tcp:8765` を設定し、起動中は消えていないかを3秒ごとに確認して張り直します。
 3. `/health` が `ok` になったら PICO のアプリでマイクと PC への送信を許可し、相談を開きます。声をかけると返信が表示され、明確に辞退するとパネルが閉じることを確認します。
 4. 「考えています」の間に話し始め、先の結果が表示されず、新しい発話を含む返信が表示されることを確認します。
 
-`adb.exe` は PATH から探し、見つからなければ Unity 6000.3.30f1 の Android SDK を使います。USB をつなぎ直した場合は転送設定を確認します。
+`adb.exe` は PATH から探し、見つからなければ Unity 6000.3.30f1 の Android SDK を使います。ゲートウェイを起動したまま張り直しだけを始める場合は、別の PowerShell で `./Keep-AdbReverse.ps1` を実行します。Ctrl+C で止まります。
 
 ウォームアップ後も、次の生成を試して `/health` の `models.llm` が `false` のままなら、ゲートウェイを再起動します。
 

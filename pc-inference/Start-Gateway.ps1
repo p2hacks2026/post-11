@@ -18,8 +18,15 @@ if ($AdbReverse) {
     }
 }
 
+$adbWatcher = $null
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    if ($AdbReverse) {
+        # The mapping is lost when USB reconnects, so restore it in a parallel process.
+        $watcherScript = Join-Path $PSScriptRoot 'Keep-AdbReverse.ps1'
+        $adbWatcher = Start-Process powershell.exe -NoNewWindow -PassThru -ArgumentList @(
+            '-NoProfile', '-File', "`"$watcherScript`"", '-AdbPath', "`"$adbPath`"", '-ParentProcessId', $PID)
+    }
     $gatewayArgs = @('-m', 'inspire_gateway')
     if ($DebugMode) {
         $gatewayArgs += '--debug'
@@ -29,5 +36,8 @@ try {
         throw "Gateway exited with code $LASTEXITCODE."
     }
 } finally {
+    if ($adbWatcher -and -not $adbWatcher.HasExited) {
+        Stop-Process -Id $adbWatcher.Id
+    }
     Pop-Location
 }
