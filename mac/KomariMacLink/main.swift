@@ -1,7 +1,7 @@
 // KomariMacLink: この Mac の画面を PICO(KomariAR アプリ)へ送る小さな常駐アプリ。
 //
 //  - Mac の各ディスプレイを ScreenCaptureKit で取り込み、H.264 にして TCP で送る
-//  - PICO 側の「+ Display」で仮想ディスプレイを増やす(Mac からは本物のモニターが増えたように見える)
+//  - PICO 側の操作で仮想ディスプレイを増やし、解像度と並びを変える(Mac からは本物のモニターが増えたように見える)
 //  - PICO 側で画面をつまむと、その位置でクリック / ドラッグする
 //
 // つなぎ方: USB なら adb reverse(このアプリが自動で設定する)、同じ Wi-Fi なら UDP の呼びかけで PICO が見つける。
@@ -19,14 +19,20 @@ let kMaxCaptureWidth = 1920        // これより広いディスプレイは縮
 let kFramesPerSecond: Int32 = 60
 let kMaxVirtualDisplays = 4
 let kVirtualCountKey = "virtualDisplayCount"
+// 仮想ディスプレイで選べる解像度(PICO のモニターメニューに並ぶものと同じ)。先頭が作った直後の大きさ。
+let kVirtualModes: [(Int, Int)] = [
+    (1920, 1080), (3840, 2160), (1680, 1080), (1600, 900), (1440, 1080), (1440, 900), (1366, 768), (1360, 768),
+]
 
 enum Msg {
     static let displays: UInt8 = 1       // Mac → PICO: ディスプレイ一覧(JSON)
     static let video: UInt8 = 2          // Mac → PICO: H.264(Annex B)。フラグ bit0 = キーフレーム
-    static let addDisplay: UInt8 = 16    // PICO → Mac: 仮想ディスプレイを増やす
+    static let addDisplay: UInt8 = 16    // PICO → Mac: 仮想ディスプレイを増やす。中身が [向き u8] なら、ID のディスプレイの隣(0 右 / 1 左 / 2 上 / 3 下)に置く
     static let removeDisplay: UInt8 = 17 // PICO → Mac: 仮想ディスプレイを消す
     static let pointer: UInt8 = 18       // PICO → Mac: [操作 u8][x f32][y f32](x, y は 0〜1)
     static let keyframe: UInt8 = 19      // PICO → Mac: キーフレームを送り直してほしい
+    static let setMode: UInt8 = 20       // PICO → Mac: 解像度を変える [幅 u16][高さ u16]
+    static let arrange: UInt8 = 21       // PICO → Mac: 並びを変える [操作 u8][向き u8][相手の ID u32]。操作 0 = 相手の隣へ移す / 1 = 相手と入れ替える
 }
 
 let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/KomariMacLink.log")
@@ -253,6 +259,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var streams: [CGDirectDisplayID: DisplayStream] = [:]
     private var virtualDisplays: [CGVirtualDisplay] = []
+    // 仮想ディスプレイごとの通し番号(0 から)。消したあとに増やすとき、使っていない番号を選ぶ(重なると作れない)。
+    private var virtualSlots: [CGDirectDisplayID: Int] = [:]
     private var refreshScheduled = false
     private var refreshRetries = 0
     private var activity: NSObjectProtocol?
@@ -294,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         virtualDisplays.removeAll()
+        virtualSlots.removeAll()
     }
 
     // ------------------------------------------------------------------
@@ -384,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ヘッドセットを外したあと、見えないディスプレイにウィンドウが取り残されないよう、仮想ディスプレイは消す。
         // 枚数は覚えておき、次につないだときに同じ枚数を作り直す。
         virtualDisplays.removeAll()
+        virtualSlots.removeAll()
         if let activity {
             ProcessInfo.processInfo.endActivity(activity)
             self.activity = nil
@@ -427,11 +437,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handle(type: UInt8, displayID: UInt32, payload: [UInt8]) {
         switch type {
         case Msg.addDisplay:
-            addVirtualDisplay(remember: true)
+            addVirtualDisplay(remember: true, beside: payload.isEmpty ? nil : (displayID, payload[0]))
         case Msg.removeDisplay:
             removeVirtualDisplay(displayID)
         case Msg.keyframe:
             streams[displayID]?.requestKeyframe()
+        case Msg.setMode:
+            guard payload.count >= 4 else { return }
+            setMode(displayID, width: Int(payload[0]) << 8 | Int(payload[1]), height: Int(payload[2]) << 8 | Int(payload[3]))
+        case Msg.arrange:
+            guard payload.count >= 6 else { return }
+            let other = UInt32(payload[2]) << 24 | UInt32(payload[3]) << 16 | UInt32(payload[4]) << 8 | UInt32(payload[5])
+            arrange(displayID, swap: payload[0] == 1, other: other, direction: payload[1])
         case Msg.pointer:
             guard payload.count >= 9 else { return }
             let x = Float(bitPattern: UInt32(payload[1]) << 24 | UInt32(payload[2]) << 16 | UInt32(payload[3]) << 8 | UInt32(payload[4]))
@@ -601,8 +618,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             entries.append([
                 "id": Int(id), "name": name, "w": stream.width, "h": stream.height,
                 "isVirtual": isVirtual, "isMain": id == main,
-                // Mac 側の並び(ポイント単位、左上が原点)。PICO 側の最初の置き場所を決めるのに使う。
+                // Mac 側の並び(ポイント単位、左上が原点)。PICO 側の最初の置き場所と、モニターメニューの図に使う。
                 "x": Int(bounds.origin.x), "y": Int(bounds.origin.y),
+                "pw": Int(bounds.width), "ph": Int(bounds.height),
+                // 選べる解像度("幅x高さ")。モニターメニューは、ここにあるものだけ押せるようにする。
+                "modes": modeNames(for: id),
             ])
         }
         let root: [String: Any] = [
@@ -628,15 +648,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @discardableResult
-    private func addVirtualDisplay(remember: Bool) -> Bool {
+    private func addVirtualDisplay(remember: Bool, beside: (CGDirectDisplayID, UInt8)? = nil) -> Bool {
         guard virtualDisplays.count < kMaxVirtualDisplays else { return false }
-        let index = virtualDisplays.count
+        let used = Set(virtualSlots.values)
+        guard let index = (0..<kMaxVirtualDisplays).first(where: { !used.contains($0) }) else { return false }
 
         let descriptor = CGVirtualDisplayDescriptor()
         descriptor.setDispatchQueue(DispatchQueue.main)
         descriptor.name = "Komari Display \(index + 1)"
-        descriptor.maxPixelsWide = 1920
-        descriptor.maxPixelsHigh = 1080
+        descriptor.maxPixelsWide = 3840
+        descriptor.maxPixelsHigh = 2160
         descriptor.sizeInMillimeters = CGSize(width: 598, height: 336)   // 27 インチ相当
         descriptor.vendorID = 0x4b4f
         descriptor.productID = 0x4d4c
@@ -649,25 +670,173 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = 0
-        // 既定は 1920x1080。文字が小さければ システム設定 > ディスプレイ で下の解像度を選べる。
-        settings.modes = [
-            CGVirtualDisplayMode(width: 1920, height: 1080, refreshRate: 60),
-            CGVirtualDisplayMode(width: 1600, height: 900, refreshRate: 60),
-            CGVirtualDisplayMode(width: 1280, height: 720, refreshRate: 60),
-        ]
+        // 既定は 1920x1080。PICO のモニターメニューか、システム設定 > ディスプレイ で変えられる。
+        settings.modes = kVirtualModes.map { CGVirtualDisplayMode(width: UInt($0.0), height: UInt($0.1), refreshRate: 60) }
         guard display.apply(settings) else {
             log("could not apply settings to the virtual display")
             return false
         }
 
         virtualDisplays.append(display)
+        virtualSlots[display.displayID] = index
         if remember {
             UserDefaults.standard.set(virtualDisplays.count, forKey: kVirtualCountKey)
         }
         log("virtual display added: \(display.displayID)")
         refreshRetries = 0
+        if let (reference, direction) = beside {
+            // 作った直後はまだ並びに入っていないことがあるので、少し待ってから置く。
+            let id = display.displayID
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.place(id, beside: reference, direction: direction)
+            }
+        }
         scheduleRefresh(after: 0.6)
         return true
+    }
+
+    /// ディスプレイを、基準のディスプレイの隣に置く(direction: 0 右 / 1 左 / 2 上 / 3 下)。
+    private func place(_ id: CGDirectDisplayID, beside reference: CGDirectDisplayID, direction: UInt8, retries: Int = 10) {
+        let active = activeDisplayIDs()
+        guard active.contains(reference), id != reference else { return }
+        guard active.contains(id) else {
+            // 途中で消されたものは待たない。
+            guard virtualDisplays.contains(where: { $0.displayID == id }) else { return }
+            guard retries > 0 else {
+                log("display \(id): did not become active, left where macOS put it")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.place(id, beside: reference, direction: direction, retries: retries - 1)
+            }
+            return
+        }
+        let base = CGDisplayBounds(reference)
+        let size = CGDisplayBounds(id).size
+        var origin = CGPoint(x: base.maxX, y: base.minY)
+        switch direction {
+        case 1: origin = CGPoint(x: base.minX - size.width, y: base.minY)
+        case 2: origin = CGPoint(x: base.minX, y: base.minY - size.height)
+        case 3: origin = CGPoint(x: base.minX, y: base.maxY)
+        default: break
+        }
+
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        CGConfigureDisplayOrigin(config, id, Int32(origin.x), Int32(origin.y))
+        if CGCompleteDisplayConfiguration(config, .forSession) == .success {
+            log("display \(id): placed beside \(reference) (direction \(direction))")
+        } else {
+            log("display \(id): could not be placed beside \(reference)")
+        }
+        scheduleRefresh(after: 0.6)
+    }
+
+    /// 並びを変える。swap なら 2 枚の場所を入れ替え、そうでなければ id を other の隣(direction)へ移す。
+    /// メインのディスプレイ(メニューバーのある画面)は変えない: メインを動かす指定は、ほかを逆向きに動かして実現する。
+    private func arrange(_ id: CGDirectDisplayID, swap: Bool, other: CGDirectDisplayID, direction: UInt8) {
+        let active = activeDisplayIDs()
+        guard active.contains(id), active.contains(other), id != other else { return }
+
+        var origins: [CGDirectDisplayID: CGPoint] = [:]
+        for display in active { origins[display] = CGDisplayBounds(display).origin }
+        let mine = CGDisplayBounds(id)
+        let theirs = CGDisplayBounds(other)
+        if swap {
+            origins[id] = theirs.origin
+            origins[other] = mine.origin
+            // 大きさが違うと重なったりすき間が空いたりするので、横か縦に並んでいた 2 枚は両端をそろえ、間の画面を差のぶんずらす。
+            if mine.minY < theirs.maxY && theirs.minY < mine.maxY {
+                let mineIsFirst = mine.minX < theirs.minX
+                let (first, last) = mineIsFirst ? (mine, theirs) : (theirs, mine)
+                let (firstID, lastID) = mineIsFirst ? (id, other) : (other, id)
+                origins[lastID] = CGPoint(x: first.minX, y: first.minY)
+                origins[firstID] = CGPoint(x: last.maxX - first.width, y: last.minY)
+                for display in active where display != id && display != other {
+                    let bounds = CGDisplayBounds(display)
+                    if bounds.minX >= first.maxX && bounds.maxX <= last.minX {
+                        origins[display] = CGPoint(x: bounds.minX + last.width - first.width, y: bounds.minY)
+                    }
+                }
+            } else if mine.minX < theirs.maxX && theirs.minX < mine.maxX {
+                let mineIsFirst = mine.minY < theirs.minY
+                let (first, last) = mineIsFirst ? (mine, theirs) : (theirs, mine)
+                let (firstID, lastID) = mineIsFirst ? (id, other) : (other, id)
+                origins[lastID] = CGPoint(x: first.minX, y: first.minY)
+                origins[firstID] = CGPoint(x: last.minX, y: last.maxY - first.height)
+                for display in active where display != id && display != other {
+                    let bounds = CGDisplayBounds(display)
+                    if bounds.minY >= first.maxY && bounds.maxY <= last.minY {
+                        origins[display] = CGPoint(x: bounds.minX, y: bounds.minY + last.height - first.height)
+                    }
+                }
+            }
+        } else {
+            switch direction {
+            case 1: origins[id] = CGPoint(x: theirs.minX - mine.width, y: theirs.minY)
+            case 2: origins[id] = CGPoint(x: theirs.minX, y: theirs.minY - mine.height)
+            case 3: origins[id] = CGPoint(x: theirs.minX, y: theirs.maxY)
+            default: origins[id] = CGPoint(x: theirs.maxX, y: theirs.minY)
+            }
+        }
+
+        // メインが原点(0, 0)のままになるよう、全体をずらす。
+        let shift = origins[CGMainDisplayID()] ?? .zero
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        for (display, origin) in origins {
+            CGConfigureDisplayOrigin(config, display, Int32(origin.x - shift.x), Int32(origin.y - shift.y))
+        }
+        if CGCompleteDisplayConfiguration(config, .forSession) == .success {
+            log("display \(id): \(swap ? "swapped with" : "moved beside") \(other)")
+        } else {
+            log("display \(id): could not be rearranged")
+        }
+        scheduleRefresh(after: 0.6)
+    }
+
+    // ------------------------------------------------------------------
+    // 解像度
+    // ------------------------------------------------------------------
+
+    private func displayModes(for id: CGDirectDisplayID) -> [CGDisplayMode] {
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+        let modes = (CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode]) ?? []
+        return modes.filter { $0.isUsableForDesktopGUI() }
+    }
+
+    private func modeNames(for id: CGDirectDisplayID) -> [String] {
+        var names: [String] = []
+        for mode in displayModes(for: id) {
+            let name = "\(mode.width)x\(mode.height)"
+            if !names.contains(name) { names.append(name) }
+        }
+        return names
+    }
+
+    /// 解像度を変える。そのディスプレイが対応していない大きさなら何もしない。この Mac を再起動すると元に戻る。
+    private func setMode(_ id: CGDirectDisplayID, width: Int, height: Int) {
+        // 同じ大きさが複数あれば、きめ細かい(Retina)ほう、次にリフレッシュレートが高いほうを選ぶ。
+        let candidates = displayModes(for: id).filter { $0.width == width && $0.height == height }
+        guard let mode = candidates.max(by: { ($0.pixelWidth, $0.refreshRate) < ($1.pixelWidth, $1.refreshRate) }) else {
+            log("display \(id): \(width)x\(height) is not available")
+            return
+        }
+
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        CGConfigureDisplayWithDisplayMode(config, id, mode, nil)
+        guard CGCompleteDisplayConfiguration(config, .forSession) == .success else {
+            log("display \(id): could not switch to \(width)x\(height)")
+            return
+        }
+        log("display \(id): switched to \(width)x\(height)")
+
+        // 送る映像の大きさが変わるので、取り込みを作り直す。
+        streams[id]?.stop()
+        streams[id] = nil
+        refreshRetries = 0
+        scheduleRefresh(after: 0.6)
     }
 
     private func removeVirtualDisplay(_ id: CGDirectDisplayID) {
@@ -675,6 +844,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         streams[id]?.stop()
         streams[id] = nil
         virtualDisplays.remove(at: index)   // 参照を手放すとディスプレイが消える
+        virtualSlots[id] = nil
         UserDefaults.standard.set(virtualDisplays.count, forKey: kVirtualCountKey)
         log("virtual display removed: \(id)")
         scheduleRefresh(after: 0.6)
