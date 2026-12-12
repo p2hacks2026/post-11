@@ -95,6 +95,12 @@ sealed class LinkServer : IDisposable
             {
                 return;
             }
+            catch (SocketException e)
+            {
+                // 受け付けを待つ間に相手が切ったときなど。待ち受けは続ける。
+                Log.Write($"accept failed: {e.Message}");
+                continue;
+            }
 
             socket.NoDelay = true;
             var client = new Client(socket);

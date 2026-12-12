@@ -15,8 +15,8 @@ sealed class DisplayStream : IDisposable
     public int Height => m_Capturer.Height;
     public string EncoderName => m_Encoder.Name;
 
-    /// <summary>モニターの解像度が変わり、作り直しが必要になったとき。</summary>
-    public event Action? SourceSizeChanged;
+    /// <summary>このままでは送り続けられず、作り直しが必要になったとき。引数は理由(表示用)。</summary>
+    public event Action<string>? RestartNeeded;
 
     public DisplayStream(uint displayId, IntPtr monitor, LinkServer server)
     {
@@ -34,7 +34,15 @@ sealed class DisplayStream : IDisposable
         }
         m_Encoder.PacketReady += (packet, isKeyframe) =>
             server.SendVideo(DisplayId, packet, isKeyframe, m_Encoder.RequestKeyframe);
-        m_Capturer.SourceSizeChanged += () => SourceSizeChanged?.Invoke();
+        m_Encoder.Failed += reason => RestartNeeded?.Invoke($"encoder failed: {reason}");
+        m_Capturer.RestartNeeded += reason => RestartNeeded?.Invoke(reason);
+    }
+
+    /// <summary>送り始める。<see cref="RestartNeeded"/> を登録してから呼ぶ。</summary>
+    public void Start()
+    {
+        m_Encoder.Start();
+        m_Capturer.Start();
     }
 
     public void RequestKeyframe() => m_Encoder.RequestKeyframe();

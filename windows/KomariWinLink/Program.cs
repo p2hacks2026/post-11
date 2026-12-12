@@ -11,42 +11,61 @@ using Vortice.MediaFoundation;
 
 const uint MainDisplayId = 1;
 var adbInterval = TimeSpan.FromSeconds(4);
+// 送り始められなかったとき・止まったときに、つながっている間は作り直しを試す間隔(Mac 版の再試行に相当)
+var retryInterval = TimeSpan.FromSeconds(2);
 
 MediaFactory.MFStartup();
 
 var server = new LinkServer();
 var streamLock = new object();
 DisplayStream? stream = null;
+string? lastStartError = null;
 var warnedUnsupported = false;
 
 void StartStream()
 {
     lock (streamLock)
     {
-        stream?.Dispose();
-        stream = null;
+        DisposeStream();
         try
         {
-            stream = new DisplayStream(MainDisplayId, NativeInterop.PrimaryMonitor(), server);
-            stream.SourceSizeChanged += () => ThreadPool.QueueUserWorkItem(_ => RestartStream());
-            Log.Write($"display {MainDisplayId}: sending {stream.Width}x{stream.Height} with {stream.EncoderName}");
+            var created = new DisplayStream(MainDisplayId, NativeInterop.PrimaryMonitor(), server);
+            created.RestartNeeded += reason => ThreadPool.QueueUserWorkItem(_ => RestartStream(created, reason));
+            created.Start();
+            stream = created;
+            lastStartError = null;
+            Log.Write($"display {MainDisplayId}: sending {created.Width}x{created.Height} with {created.EncoderName}");
         }
         catch (Exception e)
         {
-            Log.Write($"could not start sending the screen: {e.Message}");
+            // 同じ失敗を再試行のたびに出さない。
+            if (e.Message != lastStartError)
+                Log.Write($"could not start sending the screen (retrying every {retryInterval.TotalSeconds:0} s): {e.Message}");
+            lastStartError = e.Message;
         }
         SendDisplayList();
     }
 }
 
-void RestartStream()
+void RestartStream(DisplayStream which, string reason)
 {
     lock (streamLock)
     {
-        if (stream == null || !server.IsConnected)
+        // すでに作り直したあとの古い知らせは無視する。
+        if (stream != which || !server.IsConnected)
             return;
-        Log.Write("the display resolution changed; restarting");
+        Log.Write($"{reason}; restarting");
         StartStream();
+    }
+}
+
+// 送り始められていない間、作り直しを試す。
+void RetryIfStopped()
+{
+    lock (streamLock)
+    {
+        if (stream == null && server.IsConnected)
+            StartStream();
     }
 }
 
@@ -54,9 +73,17 @@ void StopStream()
 {
     lock (streamLock)
     {
-        stream?.Dispose();
-        stream = null;
+        // 切断の知らせより先に新しい PICO がつながっていたら、その PICO 用の送信を止めない。
+        if (server.IsConnected)
+            return;
+        DisposeStream();
     }
+}
+
+void DisposeStream()
+{
+    stream?.Dispose();
+    stream = null;
 }
 
 void SendDisplayList()
@@ -120,6 +147,7 @@ using var adbTimer = new Timer(_ =>
     if (adb != null && !server.IsConnected)
         AdbReverse.Run(adb);
 }, null, TimeSpan.Zero, adbInterval);
+using var retryTimer = new Timer(_ => RetryIfStopped(), null, retryInterval, retryInterval);
 
 var quit = new ManualResetEventSlim();
 Console.CancelKeyPress += (_, e) =>
@@ -129,7 +157,8 @@ Console.CancelKeyPress += (_, e) =>
 };
 quit.Wait();
 
-StopStream();
 server.Dispose();
+lock (streamLock)
+    DisposeStream();
 MediaFactory.MFShutdown();
 return 0;
