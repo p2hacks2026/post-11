@@ -204,7 +204,7 @@ def create_app(
             image = upload.image()
         except (ValidationError, ValueError):
             raise HTTPException(status_code=422, detail="Invalid screen.") from None
-        if not screen_context.submit(upload.display_id, upload.display, image):
+        if not screen_context.submit(upload.display_id, image):
             return JSONResponse({"status": "unchanged"}, headers=NO_STORE)
         return JSONResponse({"status": "queued"}, status_code=202, headers=NO_STORE)
 

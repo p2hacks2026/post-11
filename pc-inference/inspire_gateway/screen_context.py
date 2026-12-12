@@ -106,7 +106,6 @@ class VisionLlm:
 
 @dataclass(frozen=True)
 class WaitingFrame:
-    display: str
     image: bytes
     digest: str
     attempts: int = 0
@@ -121,13 +120,13 @@ class ScreenContext:
         self.described: dict[int, str] = {}
         self.received = asyncio.Event()
 
-    def submit(self, display_id: int, display: str, image: bytes) -> bool:
+    def submit(self, display_id: int, image: bytes) -> bool:
         """Keep the newest frame of a display; False when it matches the last described one."""
         digest = hashlib.sha256(image).hexdigest()
         if self.described.get(display_id) == digest:
             return False
         self.waiting.pop(display_id, None)
-        self.waiting[display_id] = WaitingFrame(display, image, digest)
+        self.waiting[display_id] = WaitingFrame(image, digest)
         self.received.set()
         return True
 
@@ -165,5 +164,6 @@ class ScreenContext:
             if clear_generation != self.work_context.clear_generation:
                 continue
             self.described[display_id] = frame.digest
+            # The display name is left out: the integrating model copied it into the memo.
             if description:
-                self.work_context.append("screen", f"{frame.display}：{description}")
+                self.work_context.append("screen", description)
