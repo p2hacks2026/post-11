@@ -339,6 +339,14 @@ namespace KomariAR.EditorTools
             manualSo.FindProperty("m_Font").objectReferenceValue = font;
             manualSo.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
             manualSo.ApplyModifiedPropertiesWithoutUndo();
+
+            // 開発者タブ (Order 90: 発表とデバッグの入切。PC の画面の追従 PcScreenFollow も RequireComponent で付く)
+            var developerGo = new GameObject("DeveloperSettingsPage");
+            developerGo.transform.SetParent(pagesRoot.transform, false);
+            var developerSo = new SerializedObject(developerGo.AddComponent<DeveloperSettingsPage>());
+            developerSo.FindProperty("m_Font").objectReferenceValue = font;
+            developerSo.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
+            developerSo.ApplyModifiedPropertiesWithoutUndo();
         }
 
         static Canvas ConfigureWorldSpaceCanvas(GameObject target, Camera cam, float width, float height)
