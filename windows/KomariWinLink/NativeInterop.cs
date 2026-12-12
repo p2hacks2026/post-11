@@ -26,8 +26,9 @@ static unsafe class NativeInterop
     [DllImport("user32.dll")]
     static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc callback, IntPtr data);
 
+    // 構造体はポインターで渡し、文字列の変換(マーシャリング)を通さない。DeviceName を UTF-16 のまま受け取るため。
     [DllImport("user32.dll")]
-    static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFOEXW info);
+    static extern bool GetMonitorInfoW(IntPtr monitor, MONITORINFOEXW* info);
 
     [DllImport("user32.dll")]
     static extern bool SetProcessDpiAwarenessContext(IntPtr value);
@@ -53,7 +54,7 @@ static unsafe class NativeInterop
         public int Bottom;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct MONITORINFOEXW
     {
         public int Size;
@@ -80,7 +81,7 @@ static unsafe class NativeInterop
         MonitorEnumProc callback = (monitor, _, _, _) =>
         {
             var info = new MONITORINFOEXW { Size = sizeof(MONITORINFOEXW) };
-            if (GetMonitorInfoW(monitor, ref info))
+            if (GetMonitorInfoW(monitor, &info))
             {
                 var rect = info.Monitor;
                 monitors.Add(new MonitorInfo(monitor, new string(info.DeviceName),

@@ -167,10 +167,12 @@ sealed class DisplayManager
         if (digits < name.Length && uint.TryParse(name.AsSpan(digits), out var number) && number > 0)
             return number;
 
-        // 番号の無い名前は、名前から決まる値にする(0 は「全体あて」に使うので避ける)。
+        // 番号の無い名前は、名前から決まる値にする。PICO 側は int で読むので 31 ビットに収め、
+        // 0 は「全体あて」に使うので避ける。
         var hash = 2166136261u;
         foreach (var c in name)
             hash = (hash ^ c) * 16777619u;
+        hash &= 0x7fffffff;
         return hash == 0 ? 1 : hash;
     }
 
