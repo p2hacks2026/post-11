@@ -14,7 +14,14 @@ sealed class DisplayManager
     readonly Dictionary<uint, DisplayStream> m_Streams = [];
     /// <summary>モニターごとの直前の失敗。同じ失敗を再試行のたびに出さないため。</summary>
     readonly Dictionary<string, string> m_LastErrors = [];
+    /// <summary>ディスプレイごとの直前の作り直しの時刻と、次に作ってよい時刻。</summary>
+    readonly Dictionary<uint, DateTime> m_LastRestart = [];
+    readonly Dictionary<uint, DateTime> m_RetryAfter = [];
     bool m_Active;
+
+    /// <summary>この間に 2 回作り直したら、次は <see cref="RestartBackoff"/> 待つ。</summary>
+    static readonly TimeSpan RapidRestartWindow = TimeSpan.FromSeconds(10);
+    static readonly TimeSpan RestartBackoff = TimeSpan.FromSeconds(3);
 
     public DisplayManager(LinkServer server) => m_Server = server;
 
@@ -78,13 +85,24 @@ sealed class DisplayManager
     {
         lock (m_Lock)
         {
+            var id = which.DisplayId;
             // すでに作り直したあとの古い知らせは無視する。
-            if (!m_Active || !m_Streams.TryGetValue(which.DisplayId, out var current) || current != which)
+            if (!m_Active || !m_Streams.TryGetValue(id, out var current) || current != which)
                 return;
-            Log.Write($"display {which.DisplayId}: {reason}; restarting");
-            m_Streams.Remove(which.DisplayId);
+            Log.Write($"display {id}: {reason}; restarting");
+            m_Streams.Remove(id);
             which.Dispose();
-            Refresh(sendList: true);
+
+            // 解像度の変更などはすぐ作り直す。始めてすぐ失敗し続けるときは、間を空けて Poll に任せる(空回りしないため)。
+            var now = DateTime.UtcNow;
+            if (m_LastRestart.TryGetValue(id, out var last) && now - last < RapidRestartWindow)
+                m_RetryAfter[id] = now + RestartBackoff;
+            m_LastRestart[id] = now;
+
+            Refresh(sendList: false);
+            // モニターが外れた・待ちに入ったときは、PICO 側の窓も消す。作り直せたときは Refresh が一覧を送っている。
+            if (!m_Streams.ContainsKey(id))
+                SendDisplayList();
         }
     }
 
@@ -128,6 +146,8 @@ sealed class DisplayManager
 
     DisplayStream? TryStart(uint id, MonitorInfo monitor)
     {
+        if (m_RetryAfter.TryGetValue(id, out var retryAfter) && DateTime.UtcNow < retryAfter)
+            return null;
         try
         {
             var stream = new DisplayStream(id, monitor, m_Server);
@@ -211,5 +231,7 @@ sealed class DisplayManager
             stream.Dispose();
         m_Streams.Clear();
         m_LastErrors.Clear();
+        m_LastRestart.Clear();
+        m_RetryAfter.Clear();
     }
 }

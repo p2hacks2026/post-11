@@ -33,5 +33,5 @@ VR の窓は Windows の並び(左から右)の順に、メインのディスプ
 
 - 取り込み: Windows Graphics Capture。モニター 1 枚ごとに取り込み、マウスカーソルも映す
 - 縮小と色の変換: Direct3D 11 のビデオプロセッサー(GPU)。幅 1920 を超える画面は縮めて送る
-- エンコード: Media Foundation の H.264 エンコーダー。GPU のものを先に試し、使えなければソフトウェアのものにする。GPU によっては同時に使える数に上限があり、超えた分はソフトウェアになる
+- エンコード: Media Foundation の H.264 エンコーダー。GPU のものを先に試し、使えなければソフトウェアのものにする。GPU によっては同時に使える数に上限がある。上限に当たったときにソフトウェアへ切り替わるかは GPU 次第で、確かめていない(切り替わらなければ、そのモニターは数秒おきに作り直しを試す)
 - 依存: [Vortice.Direct3D11 / Vortice.MediaFoundation](https://github.com/amerkoleci/Vortice.Windows)(MIT)

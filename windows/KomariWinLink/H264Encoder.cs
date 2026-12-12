@@ -84,9 +84,6 @@ sealed class H264Encoder : IDisposable
                                                      | OutputStreamInfoFlags.OutputStreamCanProvideSamples)) != 0;
             m_OutputBufferSize = Math.Max(info.Size, width * height);
             ReadSequenceHeader();
-
-            m_Transform.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
-            m_Transform.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
         }
         catch
         {
@@ -143,6 +140,9 @@ sealed class H264Encoder : IDisposable
                         codecApi = CodecApi.From(transform.NativePointer);
                         Configure(codecApi, bitRate, framesPerSecond);
                         SetTypes(transform, width, height, framesPerSecond, bitRate);
+                        // GPU の同時に使える数の上限などは、ここで初めて失敗することがある。その場合も次の候補へ進む。
+                        transform.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
+                        transform.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
                         foreach (var other in errors)
                             Log.Write($"skipped encoder: {other}");
                         return (transform, codecApi, isAsync, hardware ? $"{name} (GPU)" : $"{name} (software)");
