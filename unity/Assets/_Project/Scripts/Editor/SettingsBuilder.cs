@@ -340,31 +340,13 @@ namespace KomariAR.EditorTools
             manualSo.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
             manualSo.ApplyModifiedPropertiesWithoutUndo();
 
-            // モデルタブ (Order 40: 準備中)
-            BuildPlaceholderPage(pagesRoot.transform, "ModelSettingsPage", "モデル", 40, font, roundedSprite);
-
-            // 見た目タブ (Order 50: 準備中)
-            BuildPlaceholderPage(pagesRoot.transform, "AppearanceSettingsPage", "見た目", 50, font, roundedSprite);
-        }
-
-        static void BuildPlaceholderPage(
-            Transform parent,
-            string objectName,
-            string title,
-            int order,
-            TMP_FontAsset font,
-            Sprite roundedSprite)
-        {
-            var go = new GameObject(objectName);
-            go.transform.SetParent(parent, false);
-            var page = go.AddComponent<PlaceholderSettingsPage>();
-            var so = new SerializedObject(page);
-            so.FindProperty("m_Title").stringValue = title;
-            so.FindProperty("m_Order").intValue = order;
-            so.FindProperty("m_Message").stringValue = "準備中";
-            so.FindProperty("m_Font").objectReferenceValue = font;
-            so.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
-            so.ApplyModifiedPropertiesWithoutUndo();
+            // 開発者タブ (Order 90: 発表とデバッグの入切。PC の画面の追従 PcScreenFollow も RequireComponent で付く)
+            var developerGo = new GameObject("DeveloperSettingsPage");
+            developerGo.transform.SetParent(pagesRoot.transform, false);
+            var developerSo = new SerializedObject(developerGo.AddComponent<DeveloperSettingsPage>());
+            developerSo.FindProperty("m_Font").objectReferenceValue = font;
+            developerSo.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
+            developerSo.ApplyModifiedPropertiesWithoutUndo();
         }
 
         static Canvas ConfigureWorldSpaceCanvas(GameObject target, Camera cam, float width, float height)
