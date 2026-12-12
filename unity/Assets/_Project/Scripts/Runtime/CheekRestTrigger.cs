@@ -107,6 +107,56 @@ namespace KomariAR
         /// <summary>試験モード：反応しても相談を開かず、デバッグ用の窓に「反応」と出すだけ。</summary>
         public bool testMode => m_Debug && m_TestMode;
 
+        /// <summary>
+        /// デバッグ用の窓・CSV・印・試験モードを使うか。設定の「開発者」タブから実行中に切り替える。
+        /// 入れたときは試験モードを切って始める（相談は開くまま、途中経過だけを見せる）。
+        /// </summary>
+        public bool debugEnabled
+        {
+            get => m_Debug;
+            set
+            {
+                if (m_Debug == value)
+                    return;
+
+                m_Debug = value;
+                m_TestMode = false;
+                m_ReactionUntil = 0;
+                if (m_ReactionLabel != null)
+                    m_ReactionLabel.text = string.Empty;
+                if (!value)
+                    CloseCsv();
+                RefreshButtonLabels();
+
+                if (m_DebugWindow == null)
+                    return;
+                m_DebugWindow.SetActive(value);
+                if (value)
+                    PlaceDebugWindowInFrontOfHead();
+            }
+        }
+
+        /// <summary>頬杖で相談を開くか。</summary>
+        public bool useCheekRest
+        {
+            get => m_UseCheekRest;
+            set => m_UseCheekRest = value;
+        }
+
+        /// <summary>首かしげで相談を開くか。</summary>
+        public bool useTilt
+        {
+            get => m_UseTilt;
+            set => m_UseTilt = value;
+        }
+
+        /// <summary>天を仰ぐで相談を開くか。</summary>
+        public bool useLookUp
+        {
+            get => m_UseLookUp;
+            set => m_UseLookUp = value;
+        }
+
         void Awake()
         {
             m_Detector = new CheekRestDetector(m_Settings);
