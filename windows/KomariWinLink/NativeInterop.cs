@@ -5,8 +5,11 @@ using WinRT;
 
 namespace KomariWinLink;
 
+/// <summary>モニター 1 枚。DeviceName は Windows が付ける名前(\\.\DISPLAY1 など)。</summary>
+readonly record struct MonitorInfo(IntPtr Handle, string DeviceName, int Left, int Top, int Width, int Height, bool IsPrimary);
+
 /// <summary>
-/// WinRT(Windows Graphics Capture)と Direct3D 11 の橋渡し。C# の投影に無い COM の口を、関数表を直接たどって呼ぶ。
+/// Windows の API の呼び出し。WinRT(Windows Graphics Capture)と Direct3D 11 の橋渡し。C# の投影に無い COM の口を、関数表を直接たどって呼ぶ。
 /// IID は Windows SDK 10.0.22621 のヘッダーで確かめた値。
 /// </summary>
 static unsafe class NativeInterop
@@ -15,13 +18,19 @@ static unsafe class NativeInterop
     static readonly Guid IID_IGraphicsCaptureItem = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     static readonly Guid IID_IDirect3DDxgiInterfaceAccess = new("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1");
 
-    const uint MONITOR_DEFAULTTOPRIMARY = 1;
+    const uint MONITORINFOF_PRIMARY = 1;
+    static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4;
+
+    delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data);
 
     [DllImport("user32.dll")]
-    static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+    static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc callback, IntPtr data);
 
     [DllImport("user32.dll")]
-    static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
+    static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFOEXW info);
+
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
     [DllImport("d3d11.dll")]
     static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr graphicsDevice);
@@ -36,13 +45,6 @@ static unsafe class NativeInterop
     static extern int RoGetActivationFactory(IntPtr activatableClassId, in Guid iid, out IntPtr factory);
 
     [StructLayout(LayoutKind.Sequential)]
-    struct POINT
-    {
-        public int X;
-        public int Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
     struct RECT
     {
         public int Left;
@@ -52,24 +54,44 @@ static unsafe class NativeInterop
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct MONITORINFO
+    struct MONITORINFOEXW
     {
         public int Size;
         public RECT Monitor;
         public RECT Work;
         public uint Flags;
+        public fixed char DeviceName[32];
     }
 
-    /// <summary>主ディスプレイ(Windows の「メイン ディスプレイ」)。</summary>
-    public static IntPtr PrimaryMonitor() => MonitorFromPoint(default, MONITOR_DEFAULTTOPRIMARY);
-
-    /// <summary>モニターの大きさ(物理ピクセル)。</summary>
-    public static (int Width, int Height) MonitorSize(IntPtr monitor)
+    /// <summary>
+    /// モニターの位置と大きさを、拡大率で換算しない物理ピクセルで受け取るようにする。
+    /// これをしないと、拡大率 150% などのモニターで並びと大きさがずれる。起動直後に 1 回呼ぶ。
+    /// </summary>
+    public static void UsePhysicalPixels()
     {
-        var info = new MONITORINFO { Size = sizeof(MONITORINFO) };
-        if (!GetMonitorInfoW(monitor, ref info))
-            throw new InvalidOperationException("GetMonitorInfo failed");
-        return (info.Monitor.Right - info.Monitor.Left, info.Monitor.Bottom - info.Monitor.Top);
+        if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+            Log.Write("could not switch to per-monitor DPI awareness; display positions may be off");
+    }
+
+    /// <summary>今つながっているモニターの一覧(Windows の画面の並び。左上が原点の物理ピクセル)。</summary>
+    public static List<MonitorInfo> EnumerateMonitors()
+    {
+        var monitors = new List<MonitorInfo>();
+        MonitorEnumProc callback = (monitor, _, _, _) =>
+        {
+            var info = new MONITORINFOEXW { Size = sizeof(MONITORINFOEXW) };
+            if (GetMonitorInfoW(monitor, ref info))
+            {
+                var rect = info.Monitor;
+                monitors.Add(new MonitorInfo(monitor, new string(info.DeviceName),
+                    rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top,
+                    (info.Flags & MONITORINFOF_PRIMARY) != 0));
+            }
+            return true;
+        };
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
+        GC.KeepAlive(callback);
+        return monitors;
     }
 
     /// <summary>モニター 1 枚を取り込む対象にする。</summary>

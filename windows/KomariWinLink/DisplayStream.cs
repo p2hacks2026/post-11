@@ -11,6 +11,8 @@ sealed class DisplayStream : IDisposable
     readonly H264Encoder m_Encoder;
 
     public uint DisplayId { get; }
+    /// <summary>送っているモニター。並びが変わったときは位置だけ差し替える。</summary>
+    public MonitorInfo Monitor { get; set; }
     public int Width => m_Capturer.Width;
     public int Height => m_Capturer.Height;
     public string EncoderName => m_Encoder.Name;
@@ -18,10 +20,11 @@ sealed class DisplayStream : IDisposable
     /// <summary>このままでは送り続けられず、作り直しが必要になったとき。引数は理由(表示用)。</summary>
     public event Action<string>? RestartNeeded;
 
-    public DisplayStream(uint displayId, IntPtr monitor, LinkServer server)
+    public DisplayStream(uint displayId, MonitorInfo monitor, LinkServer server)
     {
         DisplayId = displayId;
-        m_Capturer = new ScreenCapturer(monitor, MaxCaptureWidth, FramesPerSecond);
+        Monitor = monitor;
+        m_Capturer = new ScreenCapturer(monitor.Handle, MaxCaptureWidth, FramesPerSecond);
         try
         {
             var bitRate = Math.Min(Width * Height * 8, MaxBitRate);   // Mac 版と同じ決め方

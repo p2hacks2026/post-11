@@ -46,8 +46,8 @@ sealed class LinkServer : IDisposable
     }
 
     /// <summary>
-    /// 映像 1 フレームを送る。回線が詰まっているときは捨て、空いたらキーフレームからやり直す。
-    /// やり直しのキーフレームが要るときは requestKeyframe を呼ぶ。
+    /// 映像 1 フレームを送る。回線が詰まっているときは捨て、空いたらキーフレームからやり直す(ディスプレイごとに判断する)。
+    /// やり直しのキーフレームが要るときは requestKeyframe を呼ぶ。同じディスプレイについては 1 つのスレッドから呼ぶ。
     /// </summary>
     public void SendVideo(uint displayId, byte[] packet, bool isKeyframe, Action requestKeyframe)
     {
@@ -56,20 +56,21 @@ sealed class LinkServer : IDisposable
         if (client == null)
             return;
 
+        var state = client.DropStates.GetOrAdd(displayId, _ => new DropState());
         if (client.PendingBytes > DropAboveBytes)
-            client.Dropping = true;
-        if (client.Dropping)
+            state.Dropping = true;
+        if (state.Dropping)
         {
             if (isKeyframe && client.PendingBytes < ResumeBelowBytes)
             {
-                client.Dropping = false;
+                state.Dropping = false;
             }
             else
             {
                 var now = DateTime.UtcNow;
-                if (client.PendingBytes < ResumeBelowBytes && now - client.LastKeyframeRequest > KeyframeRequestInterval)
+                if (client.PendingBytes < ResumeBelowBytes && now - state.LastKeyframeRequest > KeyframeRequestInterval)
                 {
-                    client.LastKeyframeRequest = now;
+                    state.LastKeyframeRequest = now;
                     requestKeyframe();
                 }
                 return;
@@ -193,8 +194,7 @@ sealed class LinkServer : IDisposable
         int m_Closed;
 
         public Socket Socket { get; }
-        public bool Dropping { get; set; }
-        public DateTime LastKeyframeRequest { get; set; } = DateTime.MinValue;
+        public ConcurrentDictionary<uint, DropState> DropStates { get; } = new();
         public long PendingBytes => Interlocked.Read(ref m_PendingBytes);
 
         public Client(Socket socket)
@@ -244,5 +244,12 @@ sealed class LinkServer : IDisposable
             Socket.Close();
             return true;
         }
+    }
+
+    /// <summary>1 枚のディスプレイの、詰まったときの間引きの状態。</summary>
+    sealed class DropState
+    {
+        public bool Dropping;
+        public DateTime LastKeyframeRequest = DateTime.MinValue;
     }
 }

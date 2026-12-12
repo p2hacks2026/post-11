@@ -1,130 +1,38 @@
 ﻿// KomariWinLink: この Windows PC の画面を PICO(KomariAR アプリ)へ送る小さな常駐アプリ。
 //
-//  - 主ディスプレイを Windows Graphics Capture で取り込み、H.264 にして TCP で送る
+//  - 全モニターを Windows Graphics Capture で取り込み、H.264 にして TCP で送る
+//  - 仮想ディスプレイ(Virtual Display Driver)でモニターを増やすと、拡張ディスプレイとして VR に出る
 //  - 通信は mac/KomariMacLink と同じ規格なので、PICO 側はそのまま受け取れる
-//  - 操作は PC のマウスとキーボードで行う(PICO 側からのクリックと、仮想ディスプレイの追加はまだ無い)
+//  - 操作は PC のマウスとキーボードで行う(PICO 側からのクリックと、PICO からの画面の追加はまだ無い)
 //
 // つなぎ方: PICO を USB でつなぐ。adb reverse はこのアプリが自動で設定する。
-using System.Text.Json;
 using KomariWinLink;
 using Vortice.MediaFoundation;
 
-const uint MainDisplayId = 1;
 var adbInterval = TimeSpan.FromSeconds(4);
-// 送り始められなかったとき・止まったときに、つながっている間は作り直しを試す間隔(Mac 版の再試行に相当)
-var retryInterval = TimeSpan.FromSeconds(2);
+// モニターの増減を見る間隔。送り始められなかったモニターの再試行も兼ねる(Mac 版の再試行に相当)
+var pollInterval = TimeSpan.FromSeconds(2);
 
+NativeInterop.UsePhysicalPixels();
 MediaFactory.MFStartup();
 
 var server = new LinkServer();
-var streamLock = new object();
-DisplayStream? stream = null;
-string? lastStartError = null;
+var displays = new DisplayManager(server);
 var warnedUnsupported = false;
 
-void StartStream()
-{
-    lock (streamLock)
-    {
-        DisposeStream();
-        try
-        {
-            var created = new DisplayStream(MainDisplayId, NativeInterop.PrimaryMonitor(), server);
-            created.RestartNeeded += reason => ThreadPool.QueueUserWorkItem(_ => RestartStream(created, reason));
-            created.Start();
-            stream = created;
-            lastStartError = null;
-            Log.Write($"display {MainDisplayId}: sending {created.Width}x{created.Height} with {created.EncoderName}");
-        }
-        catch (Exception e)
-        {
-            // 同じ失敗を再試行のたびに出さない。
-            if (e.Message != lastStartError)
-                Log.Write($"could not start sending the screen (retrying every {retryInterval.TotalSeconds:0} s): {e.Message}");
-            lastStartError = e.Message;
-        }
-        SendDisplayList();
-    }
-}
-
-void RestartStream(DisplayStream which, string reason)
-{
-    lock (streamLock)
-    {
-        // すでに作り直したあとの古い知らせは無視する。
-        if (stream != which || !server.IsConnected)
-            return;
-        Log.Write($"{reason}; restarting");
-        StartStream();
-    }
-}
-
-// 送り始められていない間、作り直しを試す。
-void RetryIfStopped()
-{
-    lock (streamLock)
-    {
-        if (stream == null && server.IsConnected)
-            StartStream();
-    }
-}
-
-void StopStream()
-{
-    lock (streamLock)
-    {
-        // 切断の知らせより先に新しい PICO がつながっていたら、その PICO 用の送信を止めない。
-        if (server.IsConnected)
-            return;
-        DisposeStream();
-    }
-}
-
-void DisposeStream()
-{
-    stream?.Dispose();
-    stream = null;
-}
-
-void SendDisplayList()
-{
-    var displays = stream == null
-        ? []
-        : new[]
-        {
-            new
-            {
-                id = stream.DisplayId, name = "Windows", w = stream.Width, h = stream.Height,
-                isVirtual = false, isMain = true, x = 0, y = 0,
-            },
-        };
-    var json = JsonSerializer.SerializeToUtf8Bytes(new
-    {
-        displays,
-        screenAccess = stream != null,
-        // Windows 版は、PICO 側からのクリックと仮想ディスプレイの追加にまだ対応していない。
-        canClick = false,
-        canAdd = false,
-    });
-    server.Send(Protocol.Displays, 0, 0, json);
-}
-
-server.Connected += StartStream;
-server.Disconnected += StopStream;
+server.Connected += displays.Start;
+server.Disconnected += displays.Stop;
 server.MessageReceived += (header, _) =>
 {
     if (header.Type == Protocol.Keyframe)
     {
-        lock (streamLock)
-        {
-            if (stream?.DisplayId == header.DisplayId)
-                stream.RequestKeyframe();
-        }
+        displays.RequestKeyframe(header.DisplayId);
     }
     else if ((header.Type is Protocol.AddDisplay or Protocol.RemoveDisplay or Protocol.Pointer) && !warnedUnsupported)
     {
         warnedUnsupported = true;
-        Log.Write("PICO asked for clicks or display changes; the Windows version does not support them yet");
+        Log.Write("PICO asked for clicks or display changes; the Windows version does not support them yet " +
+                  "(add virtual displays with Virtual Driver Control instead)");
     }
 };
 
@@ -147,7 +55,7 @@ using var adbTimer = new Timer(_ =>
     if (adb != null && !server.IsConnected)
         AdbReverse.Run(adb);
 }, null, TimeSpan.Zero, adbInterval);
-using var retryTimer = new Timer(_ => RetryIfStopped(), null, retryInterval, retryInterval);
+using var pollTimer = new Timer(_ => displays.Poll(), null, pollInterval, pollInterval);
 
 var quit = new ManualResetEventSlim();
 Console.CancelKeyPress += (_, e) =>
@@ -158,7 +66,6 @@ Console.CancelKeyPress += (_, e) =>
 quit.Wait();
 
 server.Dispose();
-lock (streamLock)
-    DisposeStream();
+displays.Shutdown();
 MediaFactory.MFShutdown();
 return 0;
