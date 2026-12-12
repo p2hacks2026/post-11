@@ -681,7 +681,11 @@ MonoBehaviour:
   m_Distance: 0.9
   m_HeightOffset: 0.05
   m_AngleStep: 62
+  m_WindowGap: 0.02
   m_TrackingWaitTimeout: 3
+  m_MonitorMenuPrefab: {fileID: 6510626221141858600, guid: e441ac0c883524b45a96be072223e37b, type: 3}
+  m_MenuDistance: 0.55
+  m_MenuHeightOffset: -0.08
   m_HandClicks: 1
 --- !u!4 &150345924
 Transform:

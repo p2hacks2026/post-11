@@ -46,6 +46,8 @@ public class KomariMacLink {
     private static final int TYPE_REMOVE_DISPLAY = 17;
     private static final int TYPE_POINTER = 18;
     private static final int TYPE_KEYFRAME = 19;
+    private static final int TYPE_SET_MODE = 20;
+    private static final int TYPE_ARRANGE = 21;
 
     private final int port;
     private volatile boolean running = true;
@@ -95,6 +97,11 @@ public class KomariMacLink {
         send(TYPE_ADD_DISPLAY, 0, null);
     }
 
+    /** 仮想ディスプレイを、そのディスプレイの隣に増やす。direction: 0 = 右, 1 = 左, 2 = 上, 3 = 下。 */
+    public void addDisplayBeside(int id, int direction) {
+        send(TYPE_ADD_DISPLAY, id, new byte[] { (byte) direction });
+    }
+
     public void removeDisplay(int id) {
         send(TYPE_REMOVE_DISPLAY, id, null);
     }
@@ -104,6 +111,22 @@ public class KomariMacLink {
         ByteBuffer payload = ByteBuffer.allocate(9);
         payload.put((byte) action).putFloat(x).putFloat(y);
         send(TYPE_POINTER, id, payload.array());
+    }
+
+    /** そのディスプレイの解像度を変える(Mac が対応している大きさだけ効く)。 */
+    public void setMode(int id, int width, int height) {
+        ByteBuffer payload = ByteBuffer.allocate(4);
+        payload.putShort((short) width).putShort((short) height);
+        send(TYPE_SET_MODE, id, payload.array());
+    }
+
+    /**
+     * Mac 側の並びを変える。op: 0 = other の隣へ移す(direction: 0 = 右, 1 = 左, 2 = 上, 3 = 下), 1 = other と入れ替える。
+     */
+    public void arrange(int id, int op, int other, int direction) {
+        ByteBuffer payload = ByteBuffer.allocate(6);
+        payload.put((byte) op).put((byte) direction).putInt(other);
+        send(TYPE_ARRANGE, id, payload.array());
     }
 
     /** Wi-Fi で Mac を探すかどうか。切ると呼びかけを聞くのをやめ、Wi-Fi でつないでいた Mac からも切る。 */
@@ -262,12 +285,14 @@ public class KomariMacLink {
             JSONObject entry = list.getJSONObject(i);
             int id = entry.getInt("id");
             present.add(id);
-            if (!displays.containsKey(id)) {
+            Display known = displays.get(id);
+            if (known != null) {
+                // 解像度が変わったら、デコーダーを新しい大きさで作り直す。
+                known.resize(entry.getInt("w"), entry.getInt("h"));
+            } else {
                 Display display = new Display(id, entry.getInt("w"), entry.getInt("h"));
                 displays.put(id, display);
                 display.start();
-                // 途中から受け取り始めるので、最初にキーフレームを頼む。
-                send(TYPE_KEYFRAME, id, null);
             }
         }
         for (Integer id : displays.keySet()) {
@@ -349,11 +374,12 @@ public class KomariMacLink {
 
     public class Display extends Thread {
         private final int id;
-        private final int nominalWidth;
-        private final int nominalHeight;
+        private volatile int nominalWidth;
+        private volatile int nominalHeight;
+        private volatile boolean restart;
         private final LinkedBlockingQueue<byte[]> packets = new LinkedBlockingQueue<>();
         private volatile boolean alive = true;
-        private boolean waitingForKeyframe = true;
+        private volatile boolean waitingForKeyframe = true;
         private long lastKeyframeRequest;
 
         // back: デコーダーのスレッドが書く / front: Unity が読む。どちらも「Y 面(幅×高さ)+ UV 面(幅×高さ÷2)」。
@@ -440,8 +466,29 @@ public class KomariMacLink {
             interrupt();
         }
 
+        void resize(int width, int height) {
+            if (width == nominalWidth && height == nominalHeight) {
+                return;
+            }
+            nominalWidth = width;
+            nominalHeight = height;
+            restart = true;
+        }
+
         @Override
         public void run() {
+            while (alive) {
+                restart = false;
+                packets.clear();
+                waitingForKeyframe = true;
+                // 途中から受け取り始めるので、最初にキーフレームを頼む。
+                // 画面が止まっていると次の映像が来ないので、間隔の制限をかけずに必ず頼む。
+                send(TYPE_KEYFRAME, id, null);
+                decodeUntilRestart();
+            }
+        }
+
+        private void decodeUntilRestart() {
             MediaCodec codec = null;
             try {
                 MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, nominalWidth, nominalHeight);
@@ -453,7 +500,7 @@ public class KomariMacLink {
                 codec.start();
 
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-                while (alive) {
+                while (alive && !restart) {
                     byte[] packet = packets.poll(8, TimeUnit.MILLISECONDS);
                     if (packet != null) {
                         int inputIndex = -1;
@@ -476,6 +523,8 @@ public class KomariMacLink {
                 // release() で止められた
             } catch (Exception e) {
                 Log.e(TAG, "decoder " + id + " failed: " + e);
+                // 作り直す前に少し待つ(失敗を繰り返して回り続けないように)。
+                KomariMacLink.sleep(500);
             } finally {
                 if (codec != null) {
                     try {

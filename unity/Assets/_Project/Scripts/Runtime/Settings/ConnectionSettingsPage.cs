@@ -76,6 +76,7 @@ namespace KomariAR.Settings
         GameObject m_MacCard;
         TMP_Text m_MacStatus;
         Button m_AddDisplayButton;
+        Button m_MonitorMenuButton;
         Button m_ShowHiddenButton;
         TMP_Text m_ShowHiddenLabel;
         Button m_HandClickButton;
@@ -155,11 +156,26 @@ namespace KomariAR.Settings
             (m_AddDisplayButton, _) = CreateCardButton(card, "AddDisplayButton", "ディスプレイを足す", font);
             m_AddDisplayButton.onClick.AddListener(() => m_MacLink?.AddDisplay());
 
+            (m_MonitorMenuButton, _) = CreateCardButton(card, "MonitorMenuButton", "モニターの配置と解像度", font);
+            m_MonitorMenuButton.onClick.AddListener(OpenMonitorMenu);
+
             (m_ShowHiddenButton, m_ShowHiddenLabel) = CreateCardButton(card, "ShowHiddenButton", string.Empty, font);
             m_ShowHiddenButton.onClick.AddListener(() => m_MacLink?.ShowHiddenDisplays());
 
             (m_HandClickButton, m_HandClickLabel) = CreateCardButton(card, "HandClickButton", string.Empty, font);
             m_HandClickButton.onClick.AddListener(() => m_MacLink?.ToggleHandClicks());
+        }
+
+        void OpenMonitorMenu()
+        {
+            if (m_MacLink == null)
+                return;
+
+            // メニューは設定と同じ頭の正面に出すので、重ならないよう設定は閉じる。
+            m_MacLink.OpenMonitorMenu();
+            var menu = GetComponentInParent<SettingsMenu>(true);
+            if (menu != null)
+                menu.Close();
         }
 
         void BuildPcCard(TMP_FontAsset font)
@@ -284,6 +300,7 @@ namespace KomariAR.Settings
             m_MacStatus.text = status;
 
             m_AddDisplayButton.interactable = link.canAddDisplay;
+            m_MonitorMenuButton.interactable = link.macDisplayCount > 0;
             m_ShowHiddenButton.interactable = link.hiddenDisplayCount > 0;
             m_ShowHiddenLabel.text = $"閉じたディスプレイを出し直す（{link.hiddenDisplayCount}）";
             m_HandClickLabel.text = link.handClicks ? "手でクリック：入" : "手でクリック：切";
