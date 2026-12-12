@@ -1,0 +1,48 @@
+namespace KomariWinLink;
+
+/// <summary>1 枚のディスプレイ: 取り込み → H.264 → PICO へ送る。</summary>
+sealed class DisplayStream : IDisposable
+{
+    const int MaxCaptureWidth = 1920;   // これより広いディスプレイは縮めて送る(Mac 版と同じ)
+    const int FramesPerSecond = 60;
+    const int MaxBitRate = 24_000_000;
+
+    readonly ScreenCapturer m_Capturer;
+    readonly H264Encoder m_Encoder;
+
+    public uint DisplayId { get; }
+    public int Width => m_Capturer.Width;
+    public int Height => m_Capturer.Height;
+    public string EncoderName => m_Encoder.Name;
+
+    /// <summary>モニターの解像度が変わり、作り直しが必要になったとき。</summary>
+    public event Action? SourceSizeChanged;
+
+    public DisplayStream(uint displayId, IntPtr monitor, LinkServer server)
+    {
+        DisplayId = displayId;
+        m_Capturer = new ScreenCapturer(monitor, MaxCaptureWidth, FramesPerSecond);
+        try
+        {
+            var bitRate = Math.Min(Width * Height * 8, MaxBitRate);   // Mac 版と同じ決め方
+            m_Encoder = new H264Encoder(Width, Height, FramesPerSecond, bitRate, m_Capturer.Frames);
+        }
+        catch
+        {
+            m_Capturer.Dispose();
+            throw;
+        }
+        m_Encoder.PacketReady += (packet, isKeyframe) =>
+            server.SendVideo(DisplayId, packet, isKeyframe, m_Encoder.RequestKeyframe);
+        m_Capturer.SourceSizeChanged += () => SourceSizeChanged?.Invoke();
+    }
+
+    public void RequestKeyframe() => m_Encoder.RequestKeyframe();
+
+    public void Dispose()
+    {
+        // 取り込みを先に止めると、エンコーダーの待ちも解ける。
+        m_Capturer.Dispose();
+        m_Encoder.Dispose();
+    }
+}
