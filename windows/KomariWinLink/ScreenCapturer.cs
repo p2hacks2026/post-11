@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using SharpGen.Runtime;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -33,6 +34,7 @@ sealed class ScreenCapturer : IDisposable
     readonly ID3D11Texture2D m_Staging;     // CPU で読むための写し
     readonly ID3D11VideoProcessorInputView m_InputView;
     readonly ID3D11VideoProcessorOutputView m_OutputView;
+    /// <summary>Direct3D の資源に触るときは必ず取る(取り込みのスレッド・変換のスレッド・Dispose の間で)。</summary>
     readonly object m_ContextLock = new();
 
     readonly GraphicsCaptureItem m_Item;
@@ -44,8 +46,10 @@ sealed class ScreenCapturer : IDisposable
     readonly Thread m_ConvertThread;
     readonly TimeSpan m_FrameInterval;
     volatile bool m_Stopping;
+    bool m_Started;
+    bool m_Disposed;
     bool m_HasSource;
-    int m_SizeChangeReported;
+    int m_RestartReported;
 
     /// <summary>送る映像の幅と高さ(偶数)。</summary>
     public int Width { get; }
@@ -54,72 +58,91 @@ sealed class ScreenCapturer : IDisposable
     /// <summary>変換済みの最新の 1 枚(NV12、幅 = Width の詰めた並び)。</summary>
     public LatestFrame Frames { get; }
 
-    /// <summary>モニターの解像度が変わり、作り直しが必要になったとき。</summary>
-    public event Action? SourceSizeChanged;
+    /// <summary>
+    /// このままでは取り込みを続けられず、作り直しが必要になったとき(解像度の変更、モニターが外れた、GPU の喪失)。1 回だけ呼ばれる。
+    /// </summary>
+    public event Action<string>? RestartNeeded;
 
     public ScreenCapturer(IntPtr monitor, int maxWidth, int framesPerSecond)
     {
         m_FrameInterval = TimeSpan.FromSeconds(1.0 / framesPerSecond);
-
-        D3D11.D3D11CreateDevice(null, DriverType.Hardware,
-            DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport,
-            [FeatureLevel.Level_11_0], out m_Device!, out m_Context!).CheckError();
-        // 取り込み(WinRT)も同じデバイスを別のスレッドから使うので、守りを入れる。
-        using (var multithread = m_Device.QueryInterface<ID3D11Multithread>())
-            multithread.SetMultithreadProtected(true);
-        m_VideoDevice = m_Device.QueryInterface<ID3D11VideoDevice>();
-        m_VideoContext = m_Context.QueryInterface<ID3D11VideoContext>();
-
-        m_Item = NativeInterop.CreateItemForMonitor(monitor);
-        m_SourceSize = m_Item.Size;
-        (Width, Height) = OutputSize(m_SourceSize.Width, m_SourceSize.Height, maxWidth);
-
-        m_Source = m_Device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm,
-            (uint)m_SourceSize.Width, (uint)m_SourceSize.Height, 1, 1, BindFlags.RenderTarget | BindFlags.ShaderResource));
-        m_Converted = m_Device.CreateTexture2D(new Texture2DDescription(Format.NV12,
-            (uint)Width, (uint)Height, 1, 1, BindFlags.RenderTarget));
-        m_Staging = m_Device.CreateTexture2D(new Texture2DDescription(Format.NV12,
-            (uint)Width, (uint)Height, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read));
-
-        var content = new VideoProcessorContentDescription
-        {
-            InputFrameFormat = VideoFrameFormat.Progressive,
-            InputFrameRate = new Rational((uint)framesPerSecond, 1),
-            InputWidth = (uint)m_SourceSize.Width,
-            InputHeight = (uint)m_SourceSize.Height,
-            OutputFrameRate = new Rational((uint)framesPerSecond, 1),
-            OutputWidth = (uint)Width,
-            OutputHeight = (uint)Height,
-            Usage = VideoUsage.PlaybackNormal,
-        };
-        m_VideoDevice.CreateVideoProcessorEnumerator(ref content, out m_ProcessorEnumerator!).CheckError();
-        m_VideoDevice.CreateVideoProcessor(m_ProcessorEnumerator, 0, out m_Processor!).CheckError();
-        m_VideoDevice.CreateVideoProcessorInputView(m_Source, m_ProcessorEnumerator, new VideoProcessorInputViewDescription
-        {
-            ViewDimension = VideoProcessorInputViewDimension.Texture2D,
-            Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 },
-        }, out m_InputView!).CheckError();
-        m_VideoDevice.CreateVideoProcessorOutputView(m_Converted, m_ProcessorEnumerator, new VideoProcessorOutputViewDescription
-        {
-            ViewDimension = VideoProcessorOutputViewDimension.Texture2D,
-            Texture2D = new Texture2DVideoProcessorOutputView { MipSlice = 0 },
-        }, out m_OutputView!).CheckError();
-
-        Frames = new LatestFrame(Width * Height * 3 / 2);
-
-        using (var dxgiDevice = m_Device.QueryInterface<IDXGIDevice>())
-        {
-            var winrtDevice = NativeInterop.CreateWinRTDevice(dxgiDevice.NativePointer);
-            m_FramePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice,
-                DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, m_SourceSize);
-        }
-        m_FramePool.FrameArrived += OnFrameArrived;
-        m_Session = m_FramePool.CreateCaptureSession(m_Item);
-        m_Session.IsCursorCaptureEnabled = true;
-        TryHideBorder(m_Session);
-
-        timeBeginPeriod(1);   // 変換の間隔を 1 ms 単位で守るため
         m_ConvertThread = new Thread(ConvertLoop) { IsBackground = true, Name = "convert" };
+        try
+        {
+            D3D11.D3D11CreateDevice(null, DriverType.Hardware,
+                DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport,
+                [FeatureLevel.Level_11_0], out m_Device!, out m_Context!).CheckError();
+            // 取り込み(WinRT)も同じデバイスを別のスレッドから使うので、守りを入れる。
+            using (var multithread = m_Device.QueryInterface<ID3D11Multithread>())
+                multithread.SetMultithreadProtected(true);
+            m_VideoDevice = m_Device.QueryInterface<ID3D11VideoDevice>();
+            m_VideoContext = m_Context.QueryInterface<ID3D11VideoContext>();
+
+            m_Item = NativeInterop.CreateItemForMonitor(monitor);
+            m_SourceSize = m_Item.Size;
+            (Width, Height) = OutputSize(m_SourceSize.Width, m_SourceSize.Height, maxWidth);
+
+            m_Source = m_Device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm,
+                (uint)m_SourceSize.Width, (uint)m_SourceSize.Height, 1, 1, BindFlags.RenderTarget | BindFlags.ShaderResource));
+            m_Converted = m_Device.CreateTexture2D(new Texture2DDescription(Format.NV12,
+                (uint)Width, (uint)Height, 1, 1, BindFlags.RenderTarget));
+            m_Staging = m_Device.CreateTexture2D(new Texture2DDescription(Format.NV12,
+                (uint)Width, (uint)Height, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read));
+
+            var content = new VideoProcessorContentDescription
+            {
+                InputFrameFormat = VideoFrameFormat.Progressive,
+                InputFrameRate = new Rational((uint)framesPerSecond, 1),
+                InputWidth = (uint)m_SourceSize.Width,
+                InputHeight = (uint)m_SourceSize.Height,
+                OutputFrameRate = new Rational((uint)framesPerSecond, 1),
+                OutputWidth = (uint)Width,
+                OutputHeight = (uint)Height,
+                Usage = VideoUsage.PlaybackNormal,
+            };
+            m_VideoDevice.CreateVideoProcessorEnumerator(ref content, out m_ProcessorEnumerator!).CheckError();
+            m_VideoDevice.CreateVideoProcessor(m_ProcessorEnumerator, 0, out m_Processor!).CheckError();
+            m_VideoDevice.CreateVideoProcessorInputView(m_Source, m_ProcessorEnumerator, new VideoProcessorInputViewDescription
+            {
+                ViewDimension = VideoProcessorInputViewDimension.Texture2D,
+                Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 },
+            }, out m_InputView!).CheckError();
+            m_VideoDevice.CreateVideoProcessorOutputView(m_Converted, m_ProcessorEnumerator, new VideoProcessorOutputViewDescription
+            {
+                ViewDimension = VideoProcessorOutputViewDimension.Texture2D,
+                Texture2D = new Texture2DVideoProcessorOutputView { MipSlice = 0 },
+            }, out m_OutputView!).CheckError();
+            SetColorSpaces();
+
+            Frames = new LatestFrame(Width * Height * 3 / 2);
+
+            using (var dxgiDevice = m_Device.QueryInterface<IDXGIDevice>())
+            {
+                var winrtDevice = NativeInterop.CreateWinRTDevice(dxgiDevice.NativePointer);
+                m_FramePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice,
+                    DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, m_SourceSize);
+            }
+            m_FramePool.FrameArrived += OnFrameArrived;
+            m_Item.Closed += (_, _) => ReportRestart("the captured display was closed");
+            m_Session = m_FramePool.CreateCaptureSession(m_Item);
+            m_Session.IsCursorCaptureEnabled = true;
+            TryHideBorder(m_Session);
+        }
+        catch
+        {
+            // 失敗すると作り直しを繰り返し試すので、途中まで作った GPU の資源を残さない。
+            m_Session?.Dispose();
+            m_FramePool?.Dispose();
+            ReleaseDirect3D();
+            throw;
+        }
+    }
+
+    /// <summary>取り込みを始める。イベントを登録してから呼ぶ(始めた直後の知らせを取りこぼさないため)。</summary>
+    public void Start()
+    {
+        timeBeginPeriod(1);   // 変換の間隔を 1 ms 単位で守るため
+        m_Started = true;
         m_ConvertThread.Start();
         m_Session.StartCapture();
     }
@@ -133,6 +156,24 @@ sealed class ScreenCapturer : IDisposable
             width = maxWidth;
         }
         return (Math.Max(width & ~1, 2), Math.Max(height & ~1, 2));
+    }
+
+    /// <summary>
+    /// 色の変換を BT.709 のビデオレンジ(16-235)にする。PICO 側(MacDisplay.shader)はこの前提で RGB に戻すので、
+    /// 既定の BT.601 のままだと色がずれる。古い Windows で設定できなければ既定のまま続ける。
+    /// </summary>
+    void SetColorSpaces()
+    {
+        try
+        {
+            using var context1 = m_VideoContext.QueryInterface<ID3D11VideoContext1>();
+            context1.VideoProcessorSetStreamColorSpace1(m_Processor, 0, ColorSpaceType.RgbFullG22NoneP709);
+            context1.VideoProcessorSetOutputColorSpace1(m_Processor, ColorSpaceType.YcbcrStudioG22LeftP709);
+        }
+        catch (SharpGenException e)
+        {
+            Log.Write($"could not set BT.709 colors; colors may look slightly off: {e.Message}");
+        }
     }
 
     /// <summary>取り込み中を示す黄色い枠を消す。Windows 11 からの機能なので、古い Windows では枠が出たままになる。</summary>
@@ -150,58 +191,76 @@ sealed class ScreenCapturer : IDisposable
         }
     }
 
+    void ReportRestart(string reason)
+    {
+        if (m_Stopping || Interlocked.Exchange(ref m_RestartReported, 1) != 0)
+            return;
+        RestartNeeded?.Invoke(reason);
+    }
+
     void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
     {
         using var frame = sender.TryGetNextFrame();
-        if (frame == null || m_Stopping)
+        if (frame == null)
             return;
 
         if (frame.ContentSize.Width != m_SourceSize.Width || frame.ContentSize.Height != m_SourceSize.Height)
         {
-            // 作り直されるまでフレームは届き続けるので、知らせるのは 1 回だけ。
-            if (Interlocked.Exchange(ref m_SizeChangeReported, 1) == 0)
-                SourceSizeChanged?.Invoke();
+            ReportRestart("the display resolution changed");
             return;
         }
 
-        var texturePointer = NativeInterop.GetTexturePointer(frame.Surface, typeof(ID3D11Texture2D).GUID);
-        using var texture = new ID3D11Texture2D(texturePointer);
         lock (m_ContextLock)
         {
+            // Dispose が資源を手放したあとに届いた分は捨てる。
+            if (m_Stopping)
+                return;
+            var texturePointer = NativeInterop.GetTexturePointer(frame.Surface, typeof(ID3D11Texture2D).GUID);
+            using var texture = new ID3D11Texture2D(texturePointer);
             // 取り込み用の置き場はすぐ返す必要があるので、GPU 上で写しておき、変換は別のスレッドで行う。
             m_Context.CopyResource(m_Source, texture);
             m_HasSource = true;
+            m_FrameArrived.Set();
         }
-        m_FrameArrived.Set();
     }
 
     void ConvertLoop()
     {
         var clock = Stopwatch.StartNew();
-        var lastConvert = TimeSpan.MinValue;
-        while (true)
+        var lastConvert = -m_FrameInterval;
+        try
         {
-            m_FrameArrived.WaitOne();
-            if (m_Stopping)
-                return;
-
-            var wait = lastConvert + m_FrameInterval - clock.Elapsed;
-            if (wait > TimeSpan.Zero)
-                Thread.Sleep(wait);
-            if (m_Stopping)
-                return;
-            lastConvert = clock.Elapsed;
-
-            lock (m_ContextLock)
+            while (true)
             {
-                if (!m_HasSource)
-                    continue;
-                m_VideoContext.VideoProcessorBlt(m_Processor, m_OutputView, 0, 1,
-                    [new VideoProcessorStream { Enable = true, InputSurface = m_InputView }]);
-                m_Context.CopyResource(m_Staging, m_Converted);
-                CopyStagingTo(Frames.WriteBuffer);
+                m_FrameArrived.WaitOne();
+                if (m_Stopping)
+                    return;
+
+                var wait = lastConvert + m_FrameInterval - clock.Elapsed;
+                if (wait > TimeSpan.Zero)
+                    Thread.Sleep(wait);
+                lastConvert = clock.Elapsed;
+
+                lock (m_ContextLock)
+                {
+                    if (m_Stopping)
+                        return;
+                    if (!m_HasSource)
+                        continue;
+                    m_VideoContext.VideoProcessorBlt(m_Processor, m_OutputView, 0, 1,
+                        [new VideoProcessorStream { Enable = true, InputSurface = m_InputView }]);
+                    m_Context.CopyResource(m_Staging, m_Converted);
+                    CopyStagingTo(Frames.WriteBuffer);
+                }
+                Frames.Publish();
             }
-            Frames.Publish();
+        }
+        catch (SharpGenException e)
+        {
+            // GPU のドライバー更新や、応答しなくなった GPU の復帰(TDR)でデバイスが失われたときなど
+            Log.Write($"screen conversion failed: {e.Message}");
+            Frames.Close();
+            ReportRestart("the GPU device was lost");
         }
     }
 
@@ -228,25 +287,42 @@ sealed class ScreenCapturer : IDisposable
 
     public void Dispose()
     {
+        if (m_Disposed)
+            return;
+        m_Disposed = true;
         m_Stopping = true;
         m_FrameArrived.Set();
         m_Session.Dispose();
         m_FramePool.Dispose();
-        m_ConvertThread.Join();
-        timeEndPeriod(1);
+        if (m_Started)
+        {
+            m_ConvertThread.Join();
+            timeEndPeriod(1);
+        }
         Frames.Close();
+        ReleaseDirect3D();
+    }
 
-        m_OutputView.Dispose();
-        m_InputView.Dispose();
-        m_Processor.Dispose();
-        m_ProcessorEnumerator.Dispose();
-        m_Staging.Dispose();
-        m_Converted.Dispose();
-        m_Source.Dispose();
-        m_VideoContext.Dispose();
-        m_VideoDevice.Dispose();
-        m_Context.Dispose();
-        m_Device.Dispose();
-        m_FrameArrived.Dispose();
+    /// <summary>
+    /// Direct3D の資源を手放す。作る途中で失敗したときにも呼ぶので、まだ無いものは飛ばす。
+    /// フレームプールの Dispose は実行中の OnFrameArrived の終わりを待たないので、ロックを取ってから手放す。
+    /// </summary>
+    void ReleaseDirect3D()
+    {
+        lock (m_ContextLock)
+        {
+            m_OutputView?.Dispose();
+            m_InputView?.Dispose();
+            m_Processor?.Dispose();
+            m_ProcessorEnumerator?.Dispose();
+            m_Staging?.Dispose();
+            m_Converted?.Dispose();
+            m_Source?.Dispose();
+            m_VideoContext?.Dispose();
+            m_VideoDevice?.Dispose();
+            m_Context?.Dispose();
+            m_Device?.Dispose();
+            m_FrameArrived.Dispose();
+        }
     }
 }
