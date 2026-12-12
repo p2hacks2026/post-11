@@ -110,12 +110,21 @@
 
 ### 利用したプログラミング言語
 
-- C#（Unity）
-- Python（PC の推論ゲートウェイ）
-- Java（Android の WebView プラグイン）
-- Swift（Mac の画面を PICO に映す機能）
-- JavaScript / HTML / CSS（Web ページへの印付け、検索結果のページ）
-- PowerShell / シェルスクリプト（起動スクリプト）
+- アプリ
+  - Swift（Mac の画面共有アプリ）
+  - C#（Unity のアプリ、Windows の画面共有アプリ）
+  - Java（Android の WebView プラグイン、画面共有の映像の受信）
+  - Python（PC の推論ゲートウェイ、Blender からの書き出し）
+- シェーダー
+  - HLSL（画面共有の映像などの描画）
+- Web ページ
+  - JavaScript（Web ページへの印付け）
+  - HTML（検索結果のページ）
+  - CSS（検索結果のページ）
+- スクリプト
+  - PowerShell（PC の起動スクリプト）
+  - Windows バッチ（Windows の画面共有アプリのビルドと起動）
+  - zsh（Mac の画面共有アプリのビルドと起動）
 
 <!--
 - ここには利用したプログラミング言語を書きます。
@@ -124,15 +133,57 @@
 
 ### 利用したフレームワーク・ライブラリ
 
-- Unity 6（URP）
-- PICO Unity Integration SDK
-- XR Interaction Toolkit / XR Hands
-- whisper.unity
-- FastAPI / Uvicorn / websockets / httpx
-- sherpa-onnx（Silero VAD、Parakeet TDT-CTC 0.6B ja）
-- llama.cpp（LFM2.5-1.2B-JP：会話、Qwen3.5-4B：Web 検索の判断）
-- Android WebView
-- pytest
+- Unity・XR
+  - PICO Unity Integration SDK
+  - Unity 6
+  - Universal Render Pipeline（URP）
+  - XR Interaction Toolkit
+  - XR Hands
+  - Unity Input System
+  - Vulkan（PICO での描画）
+- UI
+  - TextMesh Pro（文字の描画）
+  - Noto Sans JP（日本語の表示）
+- Android（PICO）
+  - Android WebView（検索結果・出典ページの表示）
+  - Android MediaCodec（画面共有の映像のデコード）
+- 画面共有・映像
+  - ScreenCaptureKit（Mac の画面の取り込み）
+  - VideoToolbox（Mac での映像の圧縮）
+  - Core Graphics（CGVirtualDisplay、Mac の仮想ディスプレイと操作）
+  - AppKit（Mac のメニューバー）
+  - Network.framework（Mac からの映像の送信）
+  - .NET 11（Windows の拡張ディスプレイ・画面共有）
+  - Windows Graphics Capture（Windows の画面の取り込み）
+  - Direct3D 11（Windows での映像の縮小・色変換）
+  - Media Foundation（Windows での映像の圧縮）
+  - Vortice.Windows（.NET から Direct3D 11・Media Foundation を使う）
+  - H.264（画面共有の映像の形式）
+- 通信
+  - WebSocket（PICO と PC の音声・返事・検索結果のやり取り）
+- AI の実行環境
+  - llama.cpp（ローカル LLM の実行）
+  - whisper.cpp（PICO 内の音声入力の実行）
+  - whisper.unity（Unity から whisper.cpp を使う）
+  - sherpa-onnx（音声区間の検出・文字起こしの実行）
+- AI モデル
+  - Qwen3.5-4B（Web 検索の判断）
+  - Parakeet TDT-CTC 0.6B ja dialogue（文字起こし）
+  - LFM2.5-1.2B-JP（会話・作業コンテキストの整理・相談の終わりの判断）
+  - LFM3-VL-2B（画像認識）
+  - Whisper base（PICO 内の音声入力）
+  - Silero VAD（音声区間の検出）
+- 推論ゲートウェイ（Python）
+  - FastAPI（API の提供）
+  - Uvicorn（サーバーの実行）
+  - websockets（WebSocket の通信）
+  - httpx（Exa との通信）
+  - Pydantic（通信メッセージの検証）
+  - NumPy（音声データの処理）
+- テスト
+  - Unity Test Framework
+  - NUnit
+  - pytest
 
 <!--
 - ここには利用したフレームワークやライブラリを書きます。
@@ -140,13 +191,31 @@
 
 ### その他開発に使用したツール・サービス
 
-- PICO 4 Ultra
-- GitHub（GitHub Actions、Git LFS）
-- Exa（Web 検索 API）
-- Claude Code / Codex / Antigravity CLI
-- Orca
-- gitleaks
-- Google ドキュメント（プロジェクトの羅針盤・企画書）
+- ハードウェア
+  - PICO 4 Ultra
+- AI エージェント
+  - Claude Code
+  - Codex
+  - Antigravity CLI
+  - Orca
+- 開発ツール
+  - Xcode Command Line Tools（Mac アプリのビルド）
+  - Android Debug Bridge（adb、PICO と PC の USB 接続）
+  - uv（Python の環境構築）
+  - FFplay（PICO の画面を Mac に映す）
+- コード管理・CI
+  - GitHub
+  - GitHub Actions（CI）
+  - Git LFS（大きなファイルの管理）
+  - gitleaks（秘密情報の検出）
+- サービス・API
+  - Exa（Web 検索 API）
+  - Hugging Face（モデルの入手）
+- 制作
+  - Adobe Illustrator（ロゴの作成）
+  - Blender（3D キャラクターとそのアニメーション、窓のモデリング）
+  - Google ドキュメント（プロジェクトの羅針盤・企画書）
+  - Microsoft PowerPoint（発表資料の作成・コメント）
 
 <!--
 - ここにはその他開発に使用したツールやサービスを書きます。
