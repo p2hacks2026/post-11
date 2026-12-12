@@ -35,6 +35,10 @@ namespace KomariAR.FistGrab
         [Tooltip("手の追跡（hand.isTracked）が復帰した直後に、位置飛びを投げ速度へ混ぜないよう記録しないフレーム数")]
         [SerializeField, Min(0)] int m_TrackingRecoverySkipFrames = 4;
 
+        [Header("顔のそばのグー")]
+        [Tooltip("手のひらが頭（カメラ）からこの距離 [m] 以内でグーを握り始めたときは、手を開くまで掴む操作にしない（頬杖など）。0 で無効")]
+        [SerializeField, Min(0f)] float m_IgnoreFistNearHeadDistance = 0.2f;
+
         static readonly List<XRHandSubsystem> s_Subsystems = new List<XRHandSubsystem>();
 
         readonly FistGestureDetector m_Detector = new FistGestureDetector();
@@ -48,6 +52,7 @@ namespace KomariAR.FistGrab
         float m_SampleMissingStartTime;
         int m_RecoveryFramesRemaining;
         bool m_WasUiPressDuringFist;
+        bool m_IgnoringFist;
 
         public InteractorHandedness handedness => m_Handedness;
         public float lastMaxNormalizedDistance => m_Detector.lastMaxNormalizedDistance;
@@ -109,19 +114,55 @@ namespace KomariAR.FistGrab
             m_WasSampleMissing = false;
             m_RecoveryFramesRemaining = 0;
             m_WasUiPressDuringFist = false;
+            m_IgnoringFist = false;
             m_Subsystem = null;
         }
 
         void Update()
         {
             var prevPerformed = m_IsPerformed;
-            var nowPerformed = EvaluateCurrentHand();
+            var rawPerformed = EvaluateCurrentHand();
+
+            // 顔のそばで握り始めたグー（頬杖など）は、手を開くまで掴む操作にしない。掴んだあとに手が顔へ近づいても離さない。
+            // 手を一瞬見失った・グーの確認中というだけでは開いたとみなさない（関節が取れて、はっきり開いたときだけ戻す）。
+            if (!rawPerformed)
+            {
+                if (!m_WasSampleMissing && m_Detector.lastMaxNormalizedDistance > m_Detector.exitThreshold)
+                    m_IgnoringFist = false;
+            }
+            else if (!prevPerformed && !m_IgnoringFist && m_IgnoreFistNearHeadDistance > 0f)
+            {
+                if (!TryGetHeadDistance(out var headDistance))
+                {
+                    // 手のひらの位置が分かるまでは掴み始めない（次のフレームで確かめ直す）。
+                    rawPerformed = false;
+                }
+                else if (headDistance <= m_IgnoreFistNearHeadDistance)
+                {
+                    m_IgnoringFist = true;
+                    Debug.Log($"[KomariAR] FistGrab 顔のそばのグーは掴まない: hand={m_Handedness} headDistance={headDistance:F2}m");
+                }
+            }
+            var nowPerformed = rawPerformed && !m_IgnoringFist;
 
             m_IsPerformed = nowPerformed;
             m_WasPerformedThisFrame = !prevPerformed && m_IsPerformed;
             m_WasCompletedThisFrame = prevPerformed && !m_IsPerformed;
 
             LogUiPressOverlapIfNeeded();
+        }
+
+        /// <summary>手のひらから頭（カメラ）までの距離。カメラがなければ遠いとみなす。手のひらの位置が取れなければ false。</summary>
+        bool TryGetHeadDistance(out float distance)
+        {
+            distance = float.PositiveInfinity;
+            var cam = Camera.main;
+            if (cam == null)
+                return true;
+            if (!TryGetPalmWorldPosition(out var palm))
+                return false;
+            distance = Vector3.Distance(palm, cam.transform.position);
+            return true;
         }
 
         public bool ReadIsPerformed() => m_IsPerformed;

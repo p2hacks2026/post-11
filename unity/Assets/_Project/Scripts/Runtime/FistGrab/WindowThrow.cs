@@ -10,6 +10,7 @@ namespace KomariAR.FistGrab
     /// <summary>
     /// 窓を掴んで素早く離したときに慣性で飛ばし、空気抵抗と下向き投げ時の重力で減速・静止させるコンポーネント。
     /// 速度は遠近にかかわらず手のひらの関節の位置（FistGrabInput）から求める（光線の先にあるアタッチ姿勢は使わない）。
+    /// 手を見失ってすぐに離したときは、見失う直前の手の振りで投げる。
     /// 手の記録が 2 点未満のときは、掴んでいる間の窓の位置の記録から求める。
     /// 投げた窓が床に当たるか、頭から水平に 1.5 m の外へ出たら WindowShatter で割る。
     /// 回転は付けず kinematic のまま transform.position のみを動かす。
@@ -32,10 +33,14 @@ namespace KomariAR.FistGrab
         [SerializeField, Min(0.01f)] float m_MinVelocitySegmentSeconds = 0.04f;
         [Tooltip("平均速度を求めるときの最小サンプル数（既定 3 点以上）")]
         [SerializeField, Min(2)] int m_MinAverageSamples = 3;
-        [Tooltip("離す直前の終端速度を測る時間幅 [秒]（素早く動かして止めてから離した誤投げを防ぐため約 50 ms）")]
-        [SerializeField, Min(0.01f)] float m_ReleaseTailWindowSeconds = 0.05f;
-        [Tooltip("離す直前の速さが最速区間のこの倍率以上あるときだけ投げる（既定 0.5）")]
-        [SerializeField, Range(0f, 1f)] float m_MinReleaseSpeedRatioOfPeak = 0.5f;
+        [Tooltip("離す直前の終端速度を測る時間幅 [秒]（素早く動かして止めてから離した誤投げを防ぐ。グーを開く判定の遅れを見込んで約 80 ms）")]
+        [SerializeField, Min(0.01f)] float m_ReleaseTailWindowSeconds = 0.08f;
+        [Tooltip("離す直前の速さが最速区間のこの倍率以上あるときだけ投げる（既定 0.35）")]
+        [SerializeField, Range(0f, 1f)] float m_MinReleaseSpeedRatioOfPeak = 0.35f;
+        [Tooltip("上の倍率を掛ける最速区間の速さの上限 [m/s]（速く振るほど離す直前の条件が厳しくなりすぎないように 3 m/s）")]
+        [SerializeField, Min(0f)] float m_ReleaseRatioPeakCap = 3f;
+        [Tooltip("手を見失ってからこの時間 [秒] 内に離したら、見失う直前の振りで投げる（速く振ると手を見失いやすいため）")]
+        [SerializeField, Min(0f)] float m_ThrowBeforeLossSeconds = 0.35f;
         [Tooltip("離す直前の速さが最小投げ速さのこの倍率以上あるときだけ投げる（既定 0.6）")]
         [SerializeField, Range(0f, 1f)] float m_MinReleaseSpeedRatioOfMinThrow = 0.6f;
         [Tooltip("手の位置から求めた初速への倍率（窓の平滑化遅れがないため控えめな 1.2 倍）")]
@@ -89,6 +94,17 @@ namespace KomariAR.FistGrab
         FistGrabInput m_ActiveFistInput;
         int m_SkippedHandFrames;
         int m_ClearedHandSampleCount;
+        // 手を見失う直前の振り。見失った最初のフレームで、その直前に離していたら投げられたかを記録する。
+        // 手が戻ってから k_StopAfterRecoverySeconds 以上ほぼ止まっていたら、止めてから離したとみなして使わない。
+        const float k_StopAfterRecoverySeconds = 0.12f;
+        bool m_HandMissing;
+        bool m_HandWasLost;
+        float m_LastHandSampleTime;
+        float m_HandRecoveredTime;
+        bool m_HasThrowBeforeLoss;
+        float m_HandLostTime;
+        Vector3 m_PeakBeforeLoss;
+        Vector3 m_TailBeforeLoss;
 
         public bool isFlying => m_Solver.isFlying;
         public Vector3 currentVelocity => m_Solver.velocity;
@@ -184,6 +200,9 @@ namespace KomariAR.FistGrab
             m_WindowSampler.CancelAndBeginGrab();
             m_SkippedHandFrames = 0;
             m_ClearedHandSampleCount = 0;
+            m_HandMissing = false;
+            m_HandWasLost = false;
+            m_HasThrowBeforeLoss = false;
 
             var now = Time.unscaledTime;
             m_WindowSampler.RecordSample(transform.position, now);
@@ -199,10 +218,30 @@ namespace KomariAR.FistGrab
             if (IsTrackingUnstable() || !TryGetTrackedHandPosition(out var handPosition))
             {
                 m_SkippedHandFrames++;
+                if (!m_HandMissing)
+                {
+                    m_HandMissing = true;
+                    m_HandWasLost = true;
+                    m_HandLostTime = now;
+                    m_HasThrowBeforeLoss = m_Solver.CanLaunchAt(m_LastHandSampleTime, out m_PeakBeforeLoss, out m_TailBeforeLoss);
+                }
                 return;
             }
 
+            if (m_HandMissing)
+            {
+                m_HandMissing = false;
+                m_HandRecoveredTime = now;
+            }
+            m_LastHandSampleTime = now;
             m_Solver.RecordSample(handPosition, now);
+
+            // 手が戻ってからしばらく止まっていたなら、見失う前の振りでは投げない（止めてから離す置き方を守る）。
+            if (m_HasThrowBeforeLoss && now - m_HandRecoveredTime >= k_StopAfterRecoverySeconds &&
+                m_Solver.EstimateTailVelocity(now).magnitude < m_MinThrowSpeed * m_MinReleaseSpeedRatioOfMinThrow)
+            {
+                m_HasThrowBeforeLoss = false;
+            }
         }
 
         void OnSelectExited(SelectExitEventArgs args)
@@ -216,6 +255,9 @@ namespace KomariAR.FistGrab
                 // 別の手の位置と混ざると速度が跳ねるため、手の記録だけはここで捨てる。
                 m_Solver.ClearSamples();
                 m_ClearedHandSampleCount++;
+                m_HandMissing = false;
+                m_HandWasLost = false;
+                m_HasThrowBeforeLoss = false;
                 TryRecordHandSample(Time.unscaledTime);
                 return;
             }
@@ -240,24 +282,45 @@ namespace KomariAR.FistGrab
             var windowSampleCount = m_WindowSampler.CountRecentSamples(now);
             var windowSpanSeconds = m_WindowSampler.GetRecentSampleSpanSeconds(now);
 
-            // 手の記録が 2 点未満、または手の位置が全く動いていない（元の Transform が手に付いて動いていない）ときは、
-            // 掴んでいる間の窓の位置の記録から投げる。
+            // 次の順で投げられるものを使う。
+            // 1. 離す直前の手の記録
+            // 2. 手を見失ってすぐに離したときは、見失う直前の手の振り（速く振ると手を見失いやすい）
+            // 3. 手の記録が 2 点未満、または手の位置が全く動いていない（元の Transform が手に付いて動いていない）ときは、
+            //    掴んでいる間の窓の位置の記録
             var useWindowSamples = windowSampleCount >= 2 &&
                 (handSampleCount < 2 || m_Solver.EstimatePeakVelocity(now).magnitude < k_StaticHandSpeed);
-            if (useWindowSamples)
+            var lostAgoSeconds = m_HandWasLost ? now - m_HandLostTime : -1f;
+            var launched = false;
+            var source = "hand";
+            if (!useWindowSamples)
+                launched = m_Solver.TryLaunch(now, m_ThrowSpeedMultiplier);
+            if (!launched && m_HasThrowBeforeLoss && lostAgoSeconds <= m_ThrowBeforeLossSeconds)
+            {
+                m_Solver.LaunchWithVelocity(m_PeakBeforeLoss, m_TailBeforeLoss, m_ThrowSpeedMultiplier);
+                launched = true;
+                source = "handBeforeLoss";
+            }
+            if (!launched && useWindowSamples)
+            {
                 m_Solver.CopySamplesFrom(m_WindowSampler);
+                launched = m_Solver.TryLaunch(now, m_WindowSpeedMultiplier);
+                source = "window";
+            }
+            m_Solver.ClearSamples();
             m_WindowSampler.ClearSamples();
+            var hadThrowBeforeLoss = m_HasThrowBeforeLoss;
+            m_HasThrowBeforeLoss = false;
+            m_HandWasLost = false;
 
-            var speedMultiplier = useWindowSamples ? m_WindowSpeedMultiplier : m_ThrowSpeedMultiplier;
-            var launched = m_Solver.TryLaunch(now, speedMultiplier);
             var peakSpeed = m_Solver.lastEstimatedPeakVelocity.magnitude;
+            var tailSpeed = m_Solver.lastEstimatedTailVelocity.magnitude;
             var launchSpeed = m_Solver.lastLaunchVelocity.magnitude;
             var downAngle = m_Solver.lastLaunchDownwardAngleDegrees;
             var gravityActive = m_Solver.isGravityActive;
-            var source = useWindowSamples ? "window" : "hand";
 
             Debug.Log(
-                $"[KomariAR] WindowThrow 離し: window={gameObject.name} source={source} peakSpeed={peakSpeed:F2}m/s launchSpeed={launchSpeed:F2}m/s downAngle={downAngle:F1}deg gravity={gravityActive} launched={launched} " +
+                $"[KomariAR] WindowThrow 離し: window={gameObject.name} source={source} peakSpeed={peakSpeed:F2}m/s tailSpeed={tailSpeed:F2}m/s launchSpeed={launchSpeed:F2}m/s downAngle={downAngle:F1}deg gravity={gravityActive} launched={launched} " +
+                $"handLostAgo={(lostAgoSeconds < 0f ? "-" : $"{lostAgoSeconds * 1000f:F0}ms")} throwBeforeLoss={hadThrowBeforeLoss} " +
                 $"handSamples={handSampleCount} handSpan={handSpanSeconds * 1000f:F0}ms windowSamples={windowSampleCount} windowSpan={windowSpanSeconds * 1000f:F0}ms " +
                 $"skippedHandFrames={m_SkippedHandFrames} clearedHandSamples={m_ClearedHandSampleCount} floorY={floorY:F2} floorSource={floorSource}");
         }
@@ -327,6 +390,7 @@ namespace KomariAR.FistGrab
                 releaseTailWindowSeconds = m_ReleaseTailWindowSeconds,
                 minReleaseSpeedRatioOfPeak = m_MinReleaseSpeedRatioOfPeak,
                 minReleaseSpeedRatioOfMinThrow = m_MinReleaseSpeedRatioOfMinThrow,
+                releaseRatioPeakCap = m_ReleaseRatioPeakCap,
                 throwSpeedMultiplier = m_ThrowSpeedMultiplier,
                 minThrowSpeed = m_MinThrowSpeed,
                 maxThrowSpeed = m_MaxThrowSpeed,
