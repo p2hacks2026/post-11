@@ -18,6 +18,8 @@ sealed class DisplayManager
     readonly Dictionary<uint, DateTime> m_LastRestart = [];
     readonly Dictionary<uint, DateTime> m_RetryAfter = [];
     bool m_Active;
+    /// <summary>前回見たモニターの構成(ハンドル・位置・大きさ・主画面)。</summary>
+    HashSet<MonitorInfo> m_Layout = [];
 
     /// <summary>この間に 2 回作り直したら、次は <see cref="RestartBackoff"/> 待つ。</summary>
     static readonly TimeSpan RapidRestartWindow = TimeSpan.FromSeconds(10);
@@ -113,19 +115,16 @@ sealed class DisplayManager
             monitors.TryAdd(DisplayIdOf(monitor), monitor);
         var changed = sendList;
 
-        // 外れたモニター・解像度が変わったモニターの送信をやめる。並びが変わっただけなら位置を差し替える。
-        foreach (var (id, stream) in m_Streams.ToList())
+        // 構成が少しでも変わったら全部作り直す。モニターをつなぐと Windows が構成を組み直し、
+        // 変わっていないように見えるモニターの取り込みも、知らせなしに止まることがある。
+        var layout = monitors.Values.ToHashSet();
+        if (!layout.SetEquals(m_Layout))
         {
-            var old = stream.Monitor;
-            if (!monitors.TryGetValue(id, out var monitor) || monitor.Width != old.Width || monitor.Height != old.Height)
-            {
-                m_Streams.Remove(id);
+            m_Layout = layout;
+            foreach (var stream in m_Streams.Values)
                 stream.Dispose();
-                changed = true;
-                continue;
-            }
-            changed |= monitor.Left != old.Left || monitor.Top != old.Top || monitor.IsPrimary != old.IsPrimary;
-            stream.Monitor = monitor;
+            m_Streams.Clear();
+            changed = true;
         }
 
         // 増えたモニター(と、前回送り始められなかったモニター)を送り始める。

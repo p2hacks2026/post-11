@@ -11,8 +11,8 @@ sealed class DisplayStream : IDisposable
     readonly H264Encoder m_Encoder;
 
     public uint DisplayId { get; }
-    /// <summary>送っているモニター。並びが変わったときは位置だけ差し替える。</summary>
-    public MonitorInfo Monitor { get; set; }
+    /// <summary>送っているモニター。</summary>
+    public MonitorInfo Monitor { get; }
     public int Width => m_Capturer.Width;
     public int Height => m_Capturer.Height;
     public string EncoderName => m_Encoder.Name;
