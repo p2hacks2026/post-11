@@ -1,0 +1,10 @@
+# ルートの .gitignore は Unity 用に *.csproj / *.sln を除外しているので、ここでは追跡に戻す。
+!*.csproj
+!*.sln
+
+# .NET のビルド出力
+bin/
+obj/
+
+# build.bat の出力
+publish/

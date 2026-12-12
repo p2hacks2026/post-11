@@ -1,0 +1,2 @@
+# cmd は LF だけの改行だと誤動作することがあるので、.bat は CRLF に固定する。
+*.bat text eol=crlf
