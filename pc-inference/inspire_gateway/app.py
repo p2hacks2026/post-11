@@ -5,9 +5,10 @@ from functools import partial
 import logging
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 import httpx
 import numpy as np
+from pydantic import ValidationError
 
 from .context_page import add_context_routes
 from .context_socket import add_context_socket
@@ -16,6 +17,7 @@ from .listen import Listener, recognize_monologues
 from .metrics import append_metric
 from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
 from .resources import local_only
+from .screen_context import MAX_SCREEN_BYTES, ScreenContext, ScreenUpload, VisionLlm, is_screen_context_enabled
 from .session import Consultation
 from .web_search import Exa, SearchLlm, WebSearch, is_web_search_enabled
 from .work_context import WorkContext
@@ -32,8 +34,9 @@ SEARCH_PAGE_HEADERS = {
 def create_app(
     inference: Inference | None = None, metrics_dir=None, *, debug: bool = False, port: int = 8765,
     web_search: WebSearch | None = None, search: bool | None = None,
+    screen_context: ScreenContext | None = None, screen: bool | None = None,
 ) -> FastAPI:
-    """search: whether to run web search (None follows INSPIRE_WEB_SEARCH)."""
+    """search / screen: whether to run web search / screen context (None follows the environment)."""
     models = dict.fromkeys(("vad", "asr"), inference is not None)
     ready_inference = inference
     work_context = WorkContext()
@@ -42,6 +45,10 @@ def create_app(
         search = is_web_search_enabled()
     if web_search is None and inference is None and search:
         web_search = WebSearch(Exa(), SearchLlm())
+    if screen is None:
+        screen = is_screen_context_enabled()
+    if screen_context is None and inference is None and screen:
+        screen_context = ScreenContext(work_context, VisionLlm())
 
     def get_inference():
         return ready_inference
@@ -94,6 +101,8 @@ def create_app(
                 asyncio.create_task(work_context.integrate_periodically(get_inference)),
                 asyncio.create_task(recognize_monologues(work_context)),
             ]
+            if screen_context is not None:
+                tasks.append(asyncio.create_task(screen_context.describe_periodically()))
             try:
                 yield
             finally:
@@ -105,6 +114,8 @@ def create_app(
                 await asyncio.gather(*tasks, return_exceptions=True)
                 if web_search is not None:
                     await web_search.aclose()
+                if screen_context is not None:
+                    await screen_context.llm.aclose()
 
     app = FastAPI(lifespan=lifespan)
     debug_turns = DebugTurns() if debug else None
@@ -113,6 +124,8 @@ def create_app(
 
     def clear_work_context():
         work_context.clear()
+        if screen_context is not None:
+            screen_context.clear()
         for consultation in active_consultations:
             consultation.clear_work_context()
         if debug_turns is not None:
@@ -132,6 +145,8 @@ def create_app(
             health["web_search"] = {
                 "enabled": True, "key": web_search.available, "llm": await web_search.llm.is_ready(),
             }
+        if screen_context is not None:
+            health["screen_context"] = {"enabled": True, "llm": await screen_context.llm.is_ready()}
         return health
 
     @app.websocket("/v1/consult")
@@ -171,6 +186,24 @@ def create_app(
             await web_search.serve(websocket)
         except WebSocketDisconnect:
             pass
+
+    @app.post("/v1/screen")
+    async def screen_frame(request: Request):
+        # PICO sends one frame per changed window about once a minute, only after the user's consent.
+        require_loopback(request)
+        if screen_context is None:
+            raise HTTPException(status_code=503)
+        # Base64 makes the body about 4/3 of the JPEG, plus the small JSON wrapper.
+        if int(request.headers.get("content-length") or 0) > MAX_SCREEN_BYTES * 4 // 3 + 1024:
+            raise HTTPException(status_code=413)
+        try:
+            upload = ScreenUpload.model_validate_json(await request.body())
+            image = upload.image()
+        except (ValidationError, ValueError):
+            raise HTTPException(status_code=422, detail="Invalid screen.") from None
+        if not screen_context.submit(upload.display, image):
+            return JSONResponse({"status": "unchanged"}, headers=NO_STORE)
+        return JSONResponse({"status": "queued"}, status_code=202, headers=NO_STORE)
 
     @app.get("/search/{search_id}", include_in_schema=False)
     async def search_page(search_id: str, request: Request):
