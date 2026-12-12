@@ -41,6 +41,15 @@ sealed unsafe class CodecApi : IDisposable
         return Marshal.QueryInterface(transform, IID_ICodecAPI, out var pointer) >= 0 ? new CodecApi(pointer) : null;
     }
 
+    /// <summary>エンコーダーがその項目に対応しているか。</summary>
+    public bool IsSupported(Guid api)
+    {
+        // ICodecAPI: [3] IsSupported(const GUID*)。対応していれば S_OK(0)
+        var vtable = *(IntPtr**)m_Pointer;
+        var isSupported = (delegate* unmanaged[Stdcall]<IntPtr, Guid*, int>)vtable[3];
+        return isSupported(m_Pointer, &api) == 0;
+    }
+
     /// <summary>値を設定する。エンコーダーが対応していない項目なら false(止めずに続ける)。</summary>
     public bool Set(Guid api, uint value) => SetValue(api, new Variant { Type = VT_UI4, UInt32 = value });
 
