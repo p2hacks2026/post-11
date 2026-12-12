@@ -15,8 +15,8 @@ using NVector3 = System.Numerics.Vector3;
 namespace KomariAR
 {
     /// <summary>
-    /// 頬杖を判定して、丸いメニューの「相談」と同じ相談開始（ConsultWindowBridge.ShowAndOpenConsult）を呼ぶ。
-    /// 1 秒に 10 回、頭（カメラ）と両手（XR Hands）の位置を集めて CheekRestDetector に渡す。
+    /// 頬杖・首かしげ・天を仰ぐを判定して、丸いメニューの「相談」と同じ相談開始（ConsultWindowBridge.ShowAndOpenConsult）を呼ぶ。
+    /// 1 秒に 10 回、頭（カメラ）と両手（XR Hands）の位置を集めて CheekRestDetector と HeadGestureDetector に渡す。
     /// デバッグをオンにすると、デバッグ用の窓に途中経過を出し、姿勢を CSV に残し、「印」と試験モードを使える。
     /// </summary>
     [DisallowMultipleComponent]
@@ -36,6 +36,14 @@ namespace KomariAR
 
         [Tooltip("判定に使う値。実行中に変えるとすぐ効く。シーンを作り直すとコードの初期値（CheekRestSettings）に戻るので、決まった値はコードに書く")]
         [SerializeField] CheekRestSettings m_Settings = new CheekRestSettings();
+
+        [Tooltip("首かしげ・天を仰ぐの判定に使う値。シーンを作り直すとコードの初期値（HeadGestureSettings）に戻るので、決まった値はコードに書く")]
+        [SerializeField] HeadGestureSettings m_HeadGestureSettings = new HeadGestureSettings();
+
+        [Header("使う動作（発表中に誤反応が多い動作だけ切れる）")]
+        [SerializeField] bool m_UseCheekRest = true;
+        [SerializeField] bool m_UseTilt = true;
+        [SerializeField] bool m_UseLookUp = true;
 
         [Tooltip("判定の間隔（秒）。CSV の再生と結果をそろえるため、0.1（1 秒に 10 回）のままにする")]
         [SerializeField] float m_IntervalSeconds = 0.1f;
@@ -67,8 +75,19 @@ namespace KomariAR
 
         static readonly List<XRHandSubsystem> s_Subsystems = new List<XRHandSubsystem>();
 
+        /// <summary>相談を開くきっかけになった動作。</summary>
+        enum StuckCue
+        {
+            None,
+            CheekLeft,
+            CheekRight,
+            Tilt,
+            LookUp,
+        }
+
         readonly StringBuilder m_Status = new StringBuilder(1024);
         CheekRestDetector m_Detector;
+        HeadGestureDetector m_HeadGestures;
         CheekRestGate m_Gate;
         XRHandSubsystem m_Hands;
         StreamWriter m_Csv;
@@ -82,7 +101,7 @@ namespace KomariAR
         bool m_TestMode;
         float m_LeftLostSeconds;
         float m_RightLostSeconds;
-        CheekRestHand m_LastFired;
+        StuckCue m_LastCue;
         string m_LastOutcome = string.Empty;
 
         /// <summary>試験モード：反応しても相談を開かず、デバッグ用の窓に「反応」と出すだけ。</summary>
@@ -91,6 +110,7 @@ namespace KomariAR
         void Awake()
         {
             m_Detector = new CheekRestDetector(m_Settings);
+            m_HeadGestures = new HeadGestureDetector(m_HeadGestureSettings);
             m_Gate = new CheekRestGate(m_Settings);
             m_TestMode = m_TestModeOnStart;
         }
@@ -185,6 +205,15 @@ namespace KomariAR
             var fired = m_Detector.Update(now, frame.Head, frame.Left.Sample, frame.Right.Sample);
             frame.Left.Status = m_Detector.Left;
             frame.Right.Status = m_Detector.Right;
+            frame.HeadGestures = new HeadGestureFrame
+            {
+                Fired = m_HeadGestures.Update(now, frame.Head),
+                TiltDegrees = m_HeadGestures.TiltDegrees,
+                LookUpDegrees = m_HeadGestures.LookUpDegrees,
+                HeadSpread = m_HeadGestures.HeadSpread,
+                Tilt = m_HeadGestures.Tilt,
+                LookUp = m_HeadGestures.LookUp,
+            };
 
             var controller = m_ConsultWindow != null ? m_ConsultWindow.controller : null;
             bool isIdle = controller == null || controller.CurrentState == ConsultState.Idle;
@@ -194,7 +223,8 @@ namespace KomariAR
             m_Gate.Observe(now, isIdle);
 
             frame.Fired = fired;
-            frame.Outcome = fired != CheekRestHand.None ? React(now, fired, controller, isIdle, consent) : string.Empty;
+            var cue = ChooseCue(fired, frame.HeadGestures.Fired);
+            frame.Outcome = cue != StuckCue.None ? React(now, cue, controller, isIdle, consent) : string.Empty;
             frame.Consent = consent;
             frame.CooldownRemaining = m_Gate.CooldownRemaining(now);
 
@@ -205,7 +235,17 @@ namespace KomariAR
                 RefreshStatus(frame);
         }
 
-        string React(double now, CheekRestHand hand, ConsultController controller, bool isIdle, bool consent)
+        /// <summary>同じ回に重なったら頬杖を先にする。どれで開いても 1 回だけ。オフにした動作は記録だけ残して使わない。</summary>
+        StuckCue ChooseCue(CheekRestHand cheek, HeadGesture head)
+        {
+            if (m_UseCheekRest && cheek == CheekRestHand.Left) return StuckCue.CheekLeft;
+            if (m_UseCheekRest && cheek == CheekRestHand.Right) return StuckCue.CheekRight;
+            if (m_UseTilt && head == HeadGesture.Tilt) return StuckCue.Tilt;
+            if (m_UseLookUp && head == HeadGesture.LookUp) return StuckCue.LookUp;
+            return StuckCue.None;
+        }
+
+        string React(double now, StuckCue cue, ConsultController controller, bool isIdle, bool consent)
         {
             string outcome;
             if (testMode)
@@ -225,13 +265,13 @@ namespace KomariAR
             }
 
             m_ReactionCount++;
-            m_LastFired = hand;
+            m_LastCue = cue;
             m_LastOutcome = outcome;
-            Debug.Log($"[CheekRest] reaction hand={hand} outcome={outcome}");
+            Debug.Log($"[CheekRest] reaction cue={cue} outcome={outcome}");
 
             if (m_Debug && m_ReactionLabel != null)
             {
-                m_ReactionLabel.text = $"反応：{SideText(hand)}\n<size=55%>{OutcomeText(outcome)}</size>";
+                m_ReactionLabel.text = $"反応：{CueText(cue)}\n<size=55%>{OutcomeText(outcome)}</size>";
                 m_ReactionUntil = now + k_ReactionShowSeconds;
             }
             return outcome;
@@ -464,12 +504,24 @@ namespace KomariAR
               .Append("　同意 ").Append(f.Consent ? "あり" : "なし")
               .Append("　閉じた後の待ち ").Append(Math.Ceiling(f.CooldownRemaining).ToString("F0")).Append(" 秒\n");
             sb.Append("反応 ").Append(m_ReactionCount).Append(" 回");
-            if (m_LastFired != CheekRestHand.None)
-                sb.Append("（最後: ").Append(SideText(m_LastFired)).Append("・").Append(OutcomeText(m_LastOutcome)).Append("）");
+            if (m_LastCue != StuckCue.None)
+                sb.Append("（最後: ").Append(CueText(m_LastCue)).Append("・").Append(OutcomeText(m_LastOutcome)).Append("）");
             sb.Append('\n');
             AppendHand(sb, "左", f.Left);
             AppendHand(sb, "右", f.Right);
+            AppendHeadGestures(sb, f.HeadGestures);
             m_StatusLabel.text = sb.ToString();
+        }
+
+        static void AppendHeadGestures(StringBuilder sb, in HeadGestureFrame g)
+        {
+            sb.Append("首　傾き ").Append(g.TiltDegrees.ToString("+0;-0;0")).Append(" 度")
+              .Append("　上向き ").Append(g.LookUpDegrees.ToString("+0;-0;0")).Append(" 度")
+              .Append("　ばらつき ").Append(SpreadCm(g.HeadSpread)).Append(" cm\n");
+            sb.Append("　　かしげ 続き ").Append(g.Tilt.HoldSeconds.ToString("F1")).Append(" 秒")
+              .Append(g.Tilt.Latched ? "（戻り待ち）" : string.Empty)
+              .Append("　仰ぐ 続き ").Append(g.LookUp.HoldSeconds.ToString("F1")).Append(" 秒")
+              .Append(g.LookUp.Latched ? "（戻り待ち）" : string.Empty).Append('\n');
         }
 
         static void AppendHand(StringBuilder sb, string side, in CheekRestHandFrame h)
@@ -503,7 +555,17 @@ namespace KomariAR
 
         static string SpreadCm(float meters) => float.IsNaN(meters) ? "—" : (meters * 100f).ToString("0.0");
 
-        static string SideText(CheekRestHand hand) => hand == CheekRestHand.Left ? "左" : hand == CheekRestHand.Right ? "右" : "—";
+        static string CueText(StuckCue cue)
+        {
+            switch (cue)
+            {
+                case StuckCue.CheekLeft: return "頬杖（左）";
+                case StuckCue.CheekRight: return "頬杖（右）";
+                case StuckCue.Tilt: return "首かしげ";
+                case StuckCue.LookUp: return "天を仰ぐ";
+                default: return "—";
+            }
+        }
 
         static string ZoneText(CheekRestZoneKind zone) => zone == CheekRestZoneKind.Cheek ? "頬" : zone == CheekRestZoneKind.Chin ? "顎" : "外";
 

@@ -12,7 +12,8 @@ namespace Nspire.Character
     /// キャラを手で触る: 撫でる / 押す / 引っ張る。
     /// ・撫でる: 頭の近くで手を動かす → にっこりして、手の方へ頭を寄せる
     /// ・押す  : 指や手のひらで押す → 押された分だけ動いてかたむき、離すとぷるんと戻る
-    /// ・引っ張る: 親指と人さし指でつまんで動かす (頭・体・左右の手・しっぽ) → もちっと伸びてついてきて、離すとぼよんと戻る
+    /// ・引っ張る: 親指と人さし指でつまんで動かす (頭・体・左右の手・しっぽ) → もちっと伸びてついてきて、離すとその場に留まる
+    ///   (片手で遠くへ引っ張ると、伸びたままキャラごとついてくる。allowDrag が false なら、離すとぼよんと戻る)
     /// 強く押す / 引っ張ると「ぎゅっ」の顔になる。
     ///
     /// 手の位置は毎フレーム SetHand() で渡す (ワールド座標)。XR の SDK には依存しない。
@@ -43,7 +44,12 @@ namespace Nspire.Character
         [Tooltip("親指と人さし指がこの距離まで近づくとつまむ / これより離れると離す (m)")] public Vector2 pinchDistance = new Vector2(0.022f, 0.040f);
         [Tooltip("つまんだ所から表面までがこの距離以内ならつかめる (m)")] public float grabRange = 0.025f;
         [Tooltip("引っ張られて動く上限 (m)。半分まではそのままついてきて、そこから重くなる")] public float maxPull = 0.16f;
-        [Tooltip("これ以上引っ張ると、手からすぽっと抜ける (m)")] public float slipDistance = 0.26f;
+        [Tooltip("これ以上引っ張ると、手からすぽっと抜ける (m)。持って動かしているときは、手が速すぎたり位置が飛んだりしたときだけ抜ける")] public float slipDistance = 0.26f;
+
+        [Header("持って動かす")]
+        [Tooltip("つまんで引っ張ったら、離しても戻らずにその場に留まる (全部出きっているときだけ。穴から出ているときは、帰るときに穴の上へ戻る)")] public bool allowDrag = true;
+        [Tooltip("片手でこれより遠くへ引っ張ると、伸びたままキャラごとついてくる (m)。そこまでは伸びるだけ")] public float dragStart = 0.05f;
+        [Tooltip("持って動かすときの速さの上限 (m/秒)。手の位置が飛んでも、キャラが瞬間移動しないように")] public float dragMaxSpeed = 2f;
 
         [Header("ハンドトラッキングのゆれ対策")]
         [Tooltip("手の位置のふるえをならす強さ (秒)。大きいほどなめらかだが遅れる")] public float handSmoothing = 0.025f;
@@ -80,7 +86,7 @@ namespace Nspire.Character
         Vector3 _tilt, _tiltV;      // かたむき (world の回転ベクトル, 度)
         Vector3 _headRot;           // 頭を寄せる回転 (world の回転ベクトル, 度)
         float _stroke, _faceHold, _stretch, _stretchV, _armL, _armR, _tail;
-        bool _pushing, _stroking;
+        bool _pushing, _stroking, _held;
         NspireExpression _face;
 
         /// <summary>撫でられている。</summary>
@@ -142,7 +148,7 @@ namespace Nspire.Character
             foreach (var h in _hands) Lose(h);
             _x = _v = _tilt = _tiltV = _headRot = Vector3.zero;
             _stroke = _stretch = _stretchV = _armL = _armR = _tail = _faceHold = 0f;
-            _pushing = _stroking = false;
+            _pushing = _stroking = _held = false;
             if (character) { character.ClearTouch(); character.SetExpressionOverride(null); }
         }
 
@@ -191,6 +197,9 @@ namespace Nspire.Character
                 h.sincePinch += dt;
             }
 
+            // ---- 持って動かす: 片手で遠くへ引っ張ると、伸びたままキャラごとついてくる ----
+            if (allowDrag && full) DragAlong(s, dt);
+
             // ---- 引っ張る ----
             Vector3 targetX = Vector3.zero, targetTilt = Vector3.zero;
             float targetStretch = 0f, pull = 0f, wantL = 0f, wantR = 0f, wantTail = 0f;
@@ -236,6 +245,9 @@ namespace Nspire.Character
 
             // ---- ばね: つままれている間はしっかり、離したらゆれながら戻る ----
             bool held = grabs > 0;
+            // 離したら、見えている所 (手の方へ伸びて寄っていた所) にそのまま置く。かたむきと伸びは、その場でぷるんと戻る
+            if (_held && !held && allowDrag) _x -= MoveCharacter(_x);
+            _held = held;
             float w = 2f * Mathf.PI * (held ? 5f : wobbleFrequency), z = held ? 0.85f : wobbleDamping;
             int n = Mathf.Max(1, Mathf.CeilToInt(dt * 180f));
             float sdt = dt / n;
@@ -320,6 +332,34 @@ namespace Nspire.Character
             // ふるえで一瞬離れただけなら、もう一度「押した」とは数えない (効果音が連打にならないように)
             if (_pushing && !wasPushing && !_stroking && _sincePush > 0.4f) onPushed.Invoke();
             _sincePush = _pushing ? 0f : _sincePush + dt;
+        }
+
+        /// <summary>片手でつまんで dragStart より遠くへ引っ張っていたら、はみ出した分だけキャラごと動かす (両手なら引っ張り合いなので動かさない)。</summary>
+        void DragAlong(float s, float dt)
+        {
+            Hand grab = null;
+            foreach (var h in _hands)
+            {
+                if (h.part == NspireTouchPart.None) continue;
+                if (grab != null) return;
+                grab = h;
+            }
+            if (grab == null) return;
+            Vector3 d = grab.Pinch - character.transform.TransformPoint(grab.grabLocal);
+            float len = d.magnitude, keep = dragStart * s;
+            if (len <= keep) return;
+            // 手の位置が飛んでも瞬間移動しないように、1 フレームに動く量を抑える (追いつけなければ伸びて、遠すぎれば抜ける)
+            Vector3 step = Vector3.ClampMagnitude(d * ((len - keep) / len), dragMaxSpeed * s * dt);
+            // 立つ所を動かした分だけ見た目のずれを戻して、見えている位置は続けたまま、ばねで手の方へ追いつかせる
+            _x -= MoveCharacter(step);
+        }
+
+        /// <summary>キャラの立つ所を動かす。穴があれば穴に頼む (出きっているときだけ動く)。実際に動いた量を返す。</summary>
+        Vector3 MoveCharacter(Vector3 delta)
+        {
+            if (hatch) return hatch.MoveCharacter(delta);
+            character.transform.position += delta;
+            return delta;
         }
 
         // 半分まではそのまま、そこから先はだんだん重くなって max に近づく

@@ -43,14 +43,11 @@ namespace KomariAR.EditorTools
         const float k_IconOffsetYPx = 20f;
         const float k_LabelOffsetYPx = -32f;
         const float k_LabelFontSize = 24f;
-        const float k_SubLabelFontSize = 16f;
-        const float k_SubLabelOffsetYPx = k_LabelOffsetYPx - 24f;
 
         static readonly Color k_BackgroundColor = new Color(0.06f, 0.07f, 0.10f, 0.62f);
         static readonly Color k_CenterColor = new Color(1f, 1f, 1f, 0.10f);
         static readonly Color k_CursorColor = new Color(1f, 0.86f, 0.55f, 0.95f);
         static readonly Color k_IconColor = new Color(1f, 1f, 1f, 0.92f);
-        static readonly Color k_SubLabelColor = new Color(1f, 1f, 1f, 0.5f);
 
         // 上から時計回り（RadialMenuController.Item と同じ順）。アイコンが無い扇は null。
         static readonly string[] k_Labels = { "ブラウザ", "相談", null, "キャラクター", "ホワイトボード" };
@@ -59,7 +56,6 @@ namespace KomariAR.EditorTools
         {
             BrowserIcon, ConsultIcon, null, CharacterIcon, WhiteboardIcon,
         };
-        const int k_CharacterIndex = (int)RadialMenuController.Item.Character;
 
         public static void Build(GameObject rig, Camera cam)
         {
@@ -118,10 +114,6 @@ namespace KomariAR.EditorTools
                     labels[i] = CreateLabel("Label", content, k_Labels[i], k_LabelFontSize, k_LabelOffsetYPx, font);
             }
 
-            // キャラクターは後で作るので「準備中」と小さく出す。
-            CreateLabel("SubLabel", contents[k_CharacterIndex], "準備中", k_SubLabelFontSize, k_SubLabelOffsetYPx, font)
-                .color = k_SubLabelColor;
-
             CreateImage("Center", canvasRect, discTexture, k_CenterDiscDiameterPx, k_CenterColor);
             var cursor = CreateImage("Cursor", canvasRect, discTexture, k_CursorDiameterPx, k_CursorColor);
 
@@ -143,16 +135,23 @@ namespace KomariAR.EditorTools
 
         static NearFarInteractor FindLeftHandInteractor(GameObject rig)
         {
-            if (rig != null)
-            {
-                foreach (var interactor in rig.GetComponentsInChildren<NearFarInteractor>(true))
-                {
-                    if (interactor.handedness == InteractorHandedness.Left && IsUnderHand(interactor.transform, rig.transform))
-                        return interactor;
-                }
-            }
+            var interactor = FindHandInteractor(rig, InteractorHandedness.Left);
+            if (interactor == null)
+                Debug.LogWarning("[KomariAR] RadialMenuBuilder: 左手の NearFarInteractor が見つからないため、メニュー中の無効化をしません。");
+            return interactor;
+        }
 
-            Debug.LogWarning("[KomariAR] RadialMenuBuilder: 左手の NearFarInteractor が見つからないため、メニュー中の無効化をしません。");
+        /// <summary>リグの中の、手（コントローラーではない）の NearFarInteractor。なければ null。</summary>
+        internal static NearFarInteractor FindHandInteractor(GameObject rig, InteractorHandedness handedness)
+        {
+            if (rig == null)
+                return null;
+
+            foreach (var interactor in rig.GetComponentsInChildren<NearFarInteractor>(true))
+            {
+                if (interactor.handedness == handedness && IsUnderHand(interactor.transform, rig.transform))
+                    return interactor;
+            }
             return null;
         }
 

@@ -11,7 +11,7 @@ namespace KomariAR.Tests.Editor
         {
             var row = CheekRestCsv.FormatRow(SampleFrame());
             Assert.That(row.Split(',').Length, Is.EqualTo(CheekRestCsv.ColumnCount));
-            Assert.That(CheekRestCsv.ColumnCount, Is.EqualTo(81));
+            Assert.That(CheekRestCsv.ColumnCount, Is.EqualTo(93));
         }
 
         [Test]

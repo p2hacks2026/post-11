@@ -50,6 +50,12 @@ namespace KomariAR
         Vector2 m_PressPoint;
         Vector2 m_LastPoint;
 
+        // Start より前に頼まれた読み込み(生成直後の窓に検索結果を出すとき)。Java のメソッド名と引数、表示する URL。
+        string m_PendingMethod;
+        object[] m_PendingArgs;
+        string m_PendingUrl;
+        bool m_Started;
+
 #if UNITY_ANDROID && !UNITY_EDITOR
         AndroidJavaObject m_Java;
         AndroidJavaObject m_PixelBuffer;
@@ -89,7 +95,10 @@ namespace KomariAR
 
         void Start()
         {
-            url = m_HomeUrl;
+            m_Started = true;
+            // 先に読み込みを頼まれていれば、ホームは読まずにそのページを出す。
+            var initialUrl = m_PendingMethod != null ? string.Empty : m_HomeUrl;
+            url = m_PendingMethod != null ? m_PendingUrl : m_HomeUrl;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
@@ -97,7 +106,7 @@ namespace KomariAR
                 using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
                 using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
                 m_Java = new AndroidJavaObject("com.komariar.web.KomariWebView",
-                    activity, m_TextureWidth, m_TextureHeight, m_CssWidth, m_HomeUrl);
+                    activity, m_TextureWidth, m_TextureHeight, m_CssWidth, initialUrl);
                 m_PixelBuffer = m_Java.Call<AndroidJavaObject>("getPixelBuffer");
                 m_Pixels = AndroidJNI.GetDirectByteBuffer(m_PixelBuffer.GetRawObject());
             }
@@ -107,6 +116,13 @@ namespace KomariAR
                 m_Java = null;
             }
 #endif
+            if (m_PendingMethod != null)
+            {
+                CallJava(m_PendingMethod, m_PendingArgs);
+                m_PendingMethod = null;
+                m_PendingArgs = null;
+                m_PendingUrl = null;
+            }
             stateChanged?.Invoke();
         }
 
@@ -162,6 +178,41 @@ namespace KomariAR
             if (string.IsNullOrWhiteSpace(target))
                 return;
             CallJava("loadUrl", target.Trim());
+        }
+
+        /// <summary>
+        /// 手元で作った HTML(Web 検索の結果ページ)を表示する。baseUrl はこのページの URL として履歴に残る。
+        /// 生成した直後(Start の前)に呼んでもよい。
+        /// </summary>
+        public void LoadHtml(string html, string baseUrl)
+        {
+            if (string.IsNullOrEmpty(html) || string.IsNullOrEmpty(baseUrl))
+                return;
+            CallOrDefer(baseUrl, "loadHtml", html, baseUrl);
+        }
+
+        /// <summary>
+        /// ページを開き、読み込みが終わったら fragments の文を探して黄色の印を付け、そこまでスクロールする
+        /// (Web 検索の出典を該当箇所から見せる)。見つからなければページの先頭のまま。生成した直後に呼んでもよい。
+        /// </summary>
+        public void LoadUrlAndMark(string target, string[] fragments)
+        {
+            if (string.IsNullOrWhiteSpace(target))
+                return;
+            var lines = fragments != null ? string.Join("\n", fragments).Replace("\r", " ") : string.Empty;
+            CallOrDefer(target.Trim(), "loadUrlAndMark", target.Trim(), lines);
+        }
+
+        void CallOrDefer(string displayUrl, string method, params object[] args)
+        {
+            if (m_Started)
+            {
+                CallJava(method, args);
+                return;
+            }
+            m_PendingMethod = method;
+            m_PendingArgs = args;
+            m_PendingUrl = displayUrl;
         }
 
         public void GoHome() => LoadUrl(m_HomeUrl);

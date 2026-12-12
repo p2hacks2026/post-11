@@ -81,6 +81,12 @@ namespace Inspire.Consult
         public event Action<ConsultViewModel> OnViewModelChanged;
         public event Action<ConsultTurnMetrics> OnTurnMetricsRecorded;
         public event Action<int, string> OnTranscriptIntentObserved;
+        /// <summary>発話を文字にして返事を作り始めたとき（ターン番号, 発話の文）。</summary>
+        public event Action<int, string> OnUtteranceAccepted;
+        /// <summary>返事が届いたとき（ターン番号, 返事の文）。</summary>
+        public event Action<int, string> OnReplyReceived;
+        /// <summary>返事を作っている途中でユーザーが話し始め、その返事を取りやめたとき（ターン番号）。</summary>
+        public event Action<int> OnGenerateInterrupted;
         public event Action<ConsultDebugSnapshot> OnDebugSnapshotChanged;
 
         private void Awake()
@@ -369,6 +375,9 @@ namespace Inspire.Consult
             _stateMachine.OnStopAudioCaptureRequested += HandleStopAudioCapture;
             _stateMachine.OnTurnMetricsRecorded += HandleTurnMetricsRecorded;
             _stateMachine.OnTranscriptIntentObserved += HandleTranscriptIntentObserved;
+            _stateMachine.OnUtteranceAccepted += HandleUtteranceAccepted;
+            _stateMachine.OnReplyReceived += HandleReplyReceived;
+            _stateMachine.OnGenerateInterrupted += HandleGenerateInterrupted;
             _stateMachine.OnDebugSnapshotChanged += HandleDebugSnapshotChanged;
 
             if (_grantConsentOnStart)
@@ -404,6 +413,9 @@ namespace Inspire.Consult
                 _stateMachine.OnStartAudioCaptureRequested -= HandleStartAudioCapture;
                 _stateMachine.OnTurnMetricsRecorded -= HandleTurnMetricsRecorded;
                 _stateMachine.OnTranscriptIntentObserved -= HandleTranscriptIntentObserved;
+                _stateMachine.OnUtteranceAccepted -= HandleUtteranceAccepted;
+                _stateMachine.OnReplyReceived -= HandleReplyReceived;
+                _stateMachine.OnGenerateInterrupted -= HandleGenerateInterrupted;
                 _stateMachine.OnDebugSnapshotChanged -= HandleDebugSnapshotChanged;
                 _stateMachine.Dispose();
                 _stateMachine.OnStopAudioCaptureRequested -= HandleStopAudioCapture;
@@ -593,6 +605,37 @@ namespace Inspire.Consult
         private void HandleTranscriptIntentObserved(int turnId, string intent)
         {
             OnTranscriptIntentObserved?.Invoke(turnId, intent);
+        }
+
+        private void HandleUtteranceAccepted(int turnId, string utterance)
+        {
+            InvokeIsolated(() => OnUtteranceAccepted?.Invoke(turnId, utterance));
+        }
+
+        private void HandleReplyReceived(int turnId, string reply)
+        {
+            InvokeIsolated(() => OnReplyReceived?.Invoke(turnId, reply));
+        }
+
+        private void HandleGenerateInterrupted(int turnId)
+        {
+            InvokeIsolated(() => OnGenerateInterrupted?.Invoke(turnId));
+        }
+
+        /// <summary>
+        /// 状態遷移の途中で呼ばれる通知を外へ流す。受け取る側（チャットの見た目など）が例外を投げても、
+        /// 遷移が途中で止まらない（期限が消えたまま Generating に残るなど）よう、ここで受け止める。
+        /// </summary>
+        private void InvokeIsolated(Action notify)
+        {
+            try
+            {
+                notify();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception, this);
+            }
         }
 
         private void HandleDebugSnapshotChanged(ConsultDebugSnapshot snapshot)

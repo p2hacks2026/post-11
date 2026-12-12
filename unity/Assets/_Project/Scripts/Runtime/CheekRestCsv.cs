@@ -22,6 +22,18 @@ namespace KomariAR
         public CheekRestHandStatus Status;
     }
 
+    /// <summary>頭の動作（首かしげ・天を仰ぐ）の 1 回分の記録。</summary>
+    public struct HeadGestureFrame
+    {
+        public float TiltDegrees;
+        public float LookUpDegrees;
+        /// <summary>頭の位置のばらつき（メートル）。まだ測れないときは NaN。</summary>
+        public float HeadSpread;
+        public HeadGestureStatus Tilt;
+        public HeadGestureStatus LookUp;
+        public HeadGesture Fired;
+    }
+
     /// <summary>判定 1 回分の記録。CSV の 1 行になる。</summary>
     public struct CheekRestFrame
     {
@@ -37,6 +49,7 @@ namespace KomariAR
         /// <summary>反応したときの結果（test / opened / not_idle / no_consent / cooldown / no_controller）。反応していなければ空。</summary>
         public string Outcome;
         public double CooldownRemaining;
+        public HeadGestureFrame HeadGestures;
     }
 
     /// <summary>頬杖の記録を CSV にする。数値はあとで同じ値に読み戻せる形で書く。</summary>
@@ -55,6 +68,14 @@ namespace KomariAR
             "zone", "wrist_below", "hand_spread", "head_spread", "still", "hold", "latched",
         };
 
+        static readonly string[] s_HeadGestureColumns =
+        {
+            "head_tilt", "head_up", "gesture_head_spread",
+            "tilt_in", "tilt_still", "tilt_hold", "tilt_latched",
+            "up_in", "up_still", "up_hold", "up_latched",
+            "head_fired",
+        };
+
         public static readonly string Header = BuildHeader();
 
         public static int ColumnCount => Header.Split(',').Length;
@@ -71,6 +92,8 @@ namespace KomariAR
             columns.Add("fired");
             columns.Add("outcome");
             columns.Add("cooldown");
+            // 頭の動作の列は、前の版の CSV と列の並びがずれないよう末尾に足す。
+            columns.AddRange(s_HeadGestureColumns);
             return string.Join(",", columns);
         }
 
@@ -89,8 +112,27 @@ namespace KomariAR
             Append(sb, f.Fired.ToString());
             Append(sb, f.Outcome ?? string.Empty);
             Append(sb, f.CooldownRemaining);
+            AppendHeadGestures(sb, f.HeadGestures);
             sb.Length--; // 最後の区切りを消す
             return sb.ToString();
+        }
+
+        static void AppendHeadGestures(StringBuilder sb, in HeadGestureFrame g)
+        {
+            Append(sb, g.TiltDegrees);
+            Append(sb, g.LookUpDegrees);
+            Append(sb, g.HeadSpread);
+            AppendGesture(sb, g.Tilt);
+            AppendGesture(sb, g.LookUp);
+            Append(sb, g.Fired.ToString());
+        }
+
+        static void AppendGesture(StringBuilder sb, in HeadGestureStatus s)
+        {
+            Append(sb, s.InPose);
+            Append(sb, s.IsStill);
+            Append(sb, s.HoldSeconds);
+            Append(sb, s.Latched);
         }
 
         static void AppendHand(StringBuilder sb, in CheekRestHandFrame h)

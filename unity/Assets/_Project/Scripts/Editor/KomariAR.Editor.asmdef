@@ -14,7 +14,10 @@
         "Unity.RenderPipelines.Universal.Runtime",
         "Unity.XR.PICO",
         "com.whisper.unity",
-        "Inspire.Consult"
+        "Inspire.Consult",
+        "Nspire.Character",
+        "Nspire.Chat",
+        "Nspire.Touch.XRHands"
     ],
     "includePlatforms": [
         "Editor"
