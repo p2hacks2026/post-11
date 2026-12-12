@@ -17,7 +17,7 @@ from .listen import Listener, recognize_monologues
 from .metrics import append_metric
 from .models import Inference, Llama, Parakeet, SAMPLE_RATE, Silero
 from .resources import local_only
-from .screen_context import MAX_SCREEN_BYTES, ScreenContext, ScreenUpload, VisionLlm, is_screen_context_enabled
+from .screen_context import MAX_SCREEN_BODY_BYTES, ScreenContext, ScreenUpload, VisionLlm, is_screen_context_enabled
 from .session import Consultation
 from .web_search import Exa, SearchLlm, WebSearch, is_web_search_enabled
 from .work_context import WorkContext
@@ -193,15 +193,18 @@ def create_app(
         require_loopback(request)
         if screen_context is None:
             raise HTTPException(status_code=503)
-        # Base64 makes the body about 4/3 of the JPEG, plus the small JSON wrapper.
-        if int(request.headers.get("content-length") or 0) > MAX_SCREEN_BYTES * 4 // 3 + 1024:
-            raise HTTPException(status_code=413)
+        # Count the bytes as they arrive: a chunked body has no Content-Length to check first.
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_SCREEN_BODY_BYTES:
+                raise HTTPException(status_code=413)
         try:
-            upload = ScreenUpload.model_validate_json(await request.body())
+            upload = ScreenUpload.model_validate_json(bytes(body))
             image = upload.image()
         except (ValidationError, ValueError):
             raise HTTPException(status_code=422, detail="Invalid screen.") from None
-        if not screen_context.submit(upload.display, image):
+        if not screen_context.submit(upload.display_id, upload.display, image):
             return JSONResponse({"status": "unchanged"}, headers=NO_STORE)
         return JSONResponse({"status": "queued"}, status_code=202, headers=NO_STORE)
 

@@ -478,6 +478,8 @@ class Llama:
             text for text, source in normalized_sentences if source in ("monologue", "consult_user")
         ]
         return delta.model_copy(update={
+            # Screens alone cannot settle an open issue; someone has to say so.
+            "resolved": delta.resolved if sentences else [],
             "purpose": delta.purpose if is_quoted(delta.purpose, user_sentences) else "",
             "current_issue": delta.current_issue if is_quoted(delta.current_issue, user_sentences) else "",
             "ideas_add": [item for item in delta.ideas_add if is_quoted(item, sentences)],

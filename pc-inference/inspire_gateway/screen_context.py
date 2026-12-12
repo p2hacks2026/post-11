@@ -1,14 +1,16 @@
 """Screens shown in PICO, described about once a minute by a local vision model for the work context.
 
-This is not real time. PICO sends a window's frame at most once a minute and only when it changed,
-the newest frame of a window replaces one not yet described, and nothing is described during a
-consultation. Each description joins the pending statements, which the work context integrates
-on its own schedule.
+This is not real time. PICO sends a window's frame at most once a minute, when it changed or every
+ten minutes, the newest frame of a window replaces one not yet described, and nothing is described
+during a consultation. Each description joins the pending statements, which the work context
+integrates on its own schedule.
 """
 import asyncio
 import base64
 import binascii
 from collections import OrderedDict
+import dataclasses
+from dataclasses import dataclass
 import hashlib
 import logging
 import os
@@ -25,9 +27,12 @@ ROUND_SECS = 60
 MAX_DESCRIPTIONS_PER_ROUND = 3
 CONSULTATION_POLL_SECS = 5
 DESCRIBE_TIMEOUT_SECS = 90
+MAX_DESCRIBE_ATTEMPTS = 3
 DESCRIPTION_CHARS = 60
 MAX_DISPLAY_CHARS = 40
 MAX_SCREEN_BYTES = 2 * 1024 * 1024
+# Base64 makes the body about 4/3 of the JPEG, plus the small JSON wrapper.
+MAX_SCREEN_BODY_BYTES = MAX_SCREEN_BYTES * 4 // 3 + 1024
 JPEG_MAGIC = b"\xff\xd8\xff"
 
 DESCRIBE_INSTRUCTION = (
@@ -46,6 +51,7 @@ def is_screen_context_enabled() -> bool:
 class ScreenUpload(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
+    display_id: int
     display: str = Field(min_length=1, max_length=MAX_DISPLAY_CHARS)
     jpeg: str = Field(min_length=1)
 
@@ -96,22 +102,30 @@ class VisionLlm:
         await self.http.aclose()
 
 
+@dataclass(frozen=True)
+class WaitingFrame:
+    display: str
+    image: bytes
+    digest: str
+    attempts: int = 0
+
+
 class ScreenContext:
     def __init__(self, work_context: WorkContext, llm: VisionLlm):
         self.work_context = work_context
         self.llm = llm
-        # display -> (newest frame not yet described, its digest); display -> digest of the last described frame
-        self.waiting: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
-        self.described: dict[str, str] = {}
+        # Keyed by display_id, since two displays can share a name.
+        self.waiting: OrderedDict[int, WaitingFrame] = OrderedDict()
+        self.described: dict[int, str] = {}
         self.received = asyncio.Event()
 
-    def submit(self, display: str, image: bytes) -> bool:
+    def submit(self, display_id: int, display: str, image: bytes) -> bool:
         """Keep the newest frame of a display; False when it matches the last described one."""
         digest = hashlib.sha256(image).hexdigest()
-        if self.described.get(display) == digest:
+        if self.described.get(display_id) == digest:
             return False
-        self.waiting.pop(display, None)
-        self.waiting[display] = (image, digest)
+        self.waiting.pop(display_id, None)
+        self.waiting[display_id] = WaitingFrame(display, image, digest)
         self.received.set()
         return True
 
@@ -136,16 +150,18 @@ class ScreenContext:
         for _ in range(MAX_DESCRIPTIONS_PER_ROUND):
             if not self.waiting or self.work_context.consultations:
                 return
-            display, (image, digest) = self.waiting.popitem(last=False)
+            display_id, frame = self.waiting.popitem(last=False)
             clear_generation = self.work_context.clear_generation
             try:
-                description = await self.llm.describe(image)
+                description = await self.llm.describe(frame.image)
             except Exception:
-                # The next frame from PICO, about a minute later, tries again.
+                # The vision server may still be loading. Try again next round, unless a newer frame came.
                 LOGGER.warning("Screen description failed.")
-                continue
+                if frame.attempts + 1 < MAX_DESCRIBE_ATTEMPTS and display_id not in self.waiting:
+                    self.waiting[display_id] = dataclasses.replace(frame, attempts=frame.attempts + 1)
+                return
             if clear_generation != self.work_context.clear_generation:
                 continue
-            self.described[display] = digest
+            self.described[display_id] = frame.digest
             if description:
-                self.work_context.append("screen", f"{display}：{description}")
+                self.work_context.append("screen", f"{frame.display}：{description}")
