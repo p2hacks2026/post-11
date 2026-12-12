@@ -100,16 +100,18 @@ class ScreenContext:
     def __init__(self, work_context: WorkContext, llm: VisionLlm):
         self.work_context = work_context
         self.llm = llm
-        self.waiting: OrderedDict[str, bytes] = OrderedDict()
+        # display -> (newest frame not yet described, its digest); display -> digest of the last described frame
+        self.waiting: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
         self.described: dict[str, str] = {}
         self.received = asyncio.Event()
 
     def submit(self, display: str, image: bytes) -> bool:
         """Keep the newest frame of a display; False when it matches the last described one."""
-        if self.described.get(display) == hashlib.sha256(image).hexdigest():
+        digest = hashlib.sha256(image).hexdigest()
+        if self.described.get(display) == digest:
             return False
         self.waiting.pop(display, None)
-        self.waiting[display] = image
+        self.waiting[display] = (image, digest)
         self.received.set()
         return True
 
@@ -134,7 +136,7 @@ class ScreenContext:
         for _ in range(MAX_DESCRIPTIONS_PER_ROUND):
             if not self.waiting or self.work_context.consultations:
                 return
-            display, image = self.waiting.popitem(last=False)
+            display, (image, digest) = self.waiting.popitem(last=False)
             clear_generation = self.work_context.clear_generation
             try:
                 description = await self.llm.describe(image)
@@ -144,6 +146,6 @@ class ScreenContext:
                 continue
             if clear_generation != self.work_context.clear_generation:
                 continue
-            self.described[display] = hashlib.sha256(image).hexdigest()
+            self.described[display] = digest
             if description:
                 self.work_context.append("screen", f"{display}：{description}")
