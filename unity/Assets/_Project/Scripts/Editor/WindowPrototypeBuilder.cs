@@ -92,9 +92,10 @@ namespace KomariAR.EditorTools
             var prefab = BuildWindowPrefab();
             var browserPrefab = BuildBrowserPrefab();
             var macDisplayPrefab = BuildMacDisplayPrefab();
-            BuildScene(prefab, browserPrefab, macDisplayPrefab);
+            var monitorMenuPrefab = BuildMonitorMenuPrefab();
+            BuildScene(prefab, browserPrefab, macDisplayPrefab, monitorMenuPrefab);
             AssetDatabase.SaveAssets();
-            Debug.Log($"[KomariAR] 生成完了: {KomariPaths.WindowPrefabPath} / {KomariPaths.BrowserPrefabPath} / {KomariPaths.MacDisplayPrefabPath} / {KomariPaths.ScenePath}");
+            Debug.Log($"[KomariAR] 生成完了: {KomariPaths.WindowPrefabPath} / {KomariPaths.BrowserPrefabPath} / {KomariPaths.MacDisplayPrefabPath} / {KomariPaths.MonitorMenuPrefabPath} / {KomariPaths.ScenePath}");
         }
 
         /// <summary>バッチモード用: Unity -batchmode -executeMethod KomariAR.EditorTools.WindowPrototypeBuilder.BatchImportTmp</summary>
@@ -541,7 +542,7 @@ namespace KomariAR.EditorTools
         // シーン
         // ------------------------------------------------------------------
 
-        static void BuildScene(GameObject windowPrefab, GameObject browserPrefab, GameObject macDisplayPrefab)
+        static void BuildScene(GameObject windowPrefab, GameObject browserPrefab, GameObject macDisplayPrefab, GameObject monitorMenuPrefab)
         {
             EnsureFolder(Path.GetDirectoryName(KomariPaths.ScenePath));
 
@@ -673,6 +674,7 @@ namespace KomariAR.EditorTools
             var mac = macGo.AddComponent<MacLink>();
             var macSo = new SerializedObject(mac);
             macSo.FindProperty("m_DisplayPrefab").objectReferenceValue = macDisplayPrefab.GetComponent<FloatingWindow>();
+            macSo.FindProperty("m_MonitorMenuPrefab").objectReferenceValue = monitorMenuPrefab.GetComponent<FloatingWindow>();
             macSo.FindProperty("m_Head").objectReferenceValue = cam != null ? cam.transform : null;
             macSo.ApplyModifiedPropertiesWithoutUndo();
 

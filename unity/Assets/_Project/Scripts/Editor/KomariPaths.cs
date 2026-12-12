@@ -11,6 +11,7 @@ namespace KomariAR.EditorTools
         // Mac の画面を映すウィンドウと操作パネル
         public const string MacDisplayPrefabPath = Root + "/Prefabs/MacDisplayWindow.prefab";
         public const string MacPanelPrefabPath = Root + "/Prefabs/MacLinkPanel.prefab";
+        public const string MonitorMenuPrefabPath = Root + "/Prefabs/MonitorMenu.prefab";
         public const string ConsultWindowPrefabPath = Root + "/Prefabs/ConsultWindow.prefab";
         public const string ConsultFontSourcePath = Root + "/Fonts/NotoSansJP/NotoSansJP[wght].ttf";
         public const string ConsultTmpFontPath = Root + "/Fonts/NotoSansJP/NotoSansJP-Dynamic.asset";

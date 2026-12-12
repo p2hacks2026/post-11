@@ -58,6 +58,19 @@ namespace KomariAR
             set => transform.localScale = m_BaseScale * Mathf.Clamp(value, m_MinScale, m_MaxScale);
         }
 
+        /// <summary>いまの見た目の大きさ [m](横, 縦)。</summary>
+        public Vector2 worldSize
+        {
+            get
+            {
+                if (m_Canvas == null)
+                    return Vector2.zero;
+                var rect = (RectTransform)m_Canvas.transform;
+                var scale = rect.lossyScale;
+                return new Vector2(rect.rect.width * scale.x, rect.rect.height * scale.y);
+            }
+        }
+
         /// <summary>ウィンドウが閉じられる直前に呼ばれる。</summary>
         public UnityEvent closed => m_Closed;
 
