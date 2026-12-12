@@ -17,10 +17,10 @@ sealed class DisplayStream : IDisposable
     public int Height => m_Capturer.Height;
     public string EncoderName => m_Encoder.Name;
 
-    /// <summary>このままでは送り続けられず、作り直しが必要になったとき。引数は理由(表示用)。</summary>
-    public event Action<string>? RestartNeeded;
+    /// <summary>作り直しが必要になった理由と、GPU エンコーダーの失敗かどうかを通知する。</summary>
+    public event Action<string, bool>? RestartNeeded;
 
-    public DisplayStream(uint displayId, MonitorInfo monitor, LinkServer server)
+    public DisplayStream(uint displayId, MonitorInfo monitor, LinkServer server, bool allowHardwareEncoder)
     {
         DisplayId = displayId;
         Monitor = monitor;
@@ -28,7 +28,7 @@ sealed class DisplayStream : IDisposable
         try
         {
             var bitRate = Math.Min(Width * Height * 8, MaxBitRate);   // Mac 版と同じ決め方
-            m_Encoder = new H264Encoder(Width, Height, FramesPerSecond, bitRate, m_Capturer.Frames);
+            m_Encoder = new H264Encoder(Width, Height, FramesPerSecond, bitRate, m_Capturer.Frames, allowHardwareEncoder);
         }
         catch
         {
@@ -37,8 +37,8 @@ sealed class DisplayStream : IDisposable
         }
         m_Encoder.PacketReady += (packet, isKeyframe) =>
             server.SendVideo(DisplayId, packet, isKeyframe, m_Encoder.RequestKeyframe);
-        m_Encoder.Failed += reason => RestartNeeded?.Invoke($"encoder failed: {reason}");
-        m_Capturer.RestartNeeded += reason => RestartNeeded?.Invoke(reason);
+        m_Encoder.Failed += reason => RestartNeeded?.Invoke($"encoder failed: {reason}", m_Encoder.UsesHardware);
+        m_Capturer.RestartNeeded += reason => RestartNeeded?.Invoke(reason, false);
     }
 
     /// <summary>送り始める。<see cref="RestartNeeded"/> を登録してから呼ぶ。</summary>

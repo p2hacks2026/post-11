@@ -59,18 +59,21 @@ sealed class H264Encoder : IDisposable
     /// <summary>使っているエンコーダーの名前(表示用)。</summary>
     public string Name { get; }
 
+    public bool UsesHardware { get; }
+
     /// <summary>1 フレーム分の H.264 ができたとき(エンコード用のスレッド上)。2 つ目はキーフレームかどうか。</summary>
     public event Action<byte[], bool>? PacketReady;
 
     /// <summary>エンコードが続けられなくなったとき。1 回だけ呼ばれる。</summary>
     public event Action<string>? Failed;
 
-    public H264Encoder(int width, int height, int framesPerSecond, int bitRate, LatestFrame frames)
+    public H264Encoder(int width, int height, int framesPerSecond, int bitRate, LatestFrame frames, bool allowHardware)
     {
         m_FrameDuration = TimeSpan.TicksPerSecond / framesPerSecond;
         m_Frames = frames;
 
-        (m_Transform, m_CodecApi, var isAsync, Name) = CreateTransform(width, height, framesPerSecond, bitRate);
+        (m_Transform, m_CodecApi, var isAsync, UsesHardware, Name) =
+            CreateTransform(width, height, framesPerSecond, bitRate, allowHardware);
         try
         {
             m_CanForceKeyframe = m_CodecApi?.IsSupported(CodecApi.ForceKeyFrame) ?? false;
@@ -114,12 +117,16 @@ sealed class H264Encoder : IDisposable
     /// <summary>次の 1 枚をキーフレームにする(PICO が途中から受け始めたときや、詰まりから戻るとき)。</summary>
     public void RequestKeyframe() => m_KeyframeRequested = true;
 
-    /// <summary>使えるエンコーダーを GPU → ソフトウェアの順に探し、設定まで済ませて返す。</summary>
-    static (IMFTransform, CodecApi?, bool IsAsync, string Name) CreateTransform(int width, int height, int framesPerSecond, int bitRate)
+    /// <summary>使用できるエンコーダーを探して設定する。GPU が許可されていれば先に試す。</summary>
+    static (IMFTransform, CodecApi?, bool IsAsync, bool UsesHardware, string Name) CreateTransform(
+        int width, int height, int framesPerSecond, int bitRate, bool allowHardware)
     {
         var errors = new List<string>();
         foreach (var hardware in new[] { true, false })
         {
+            if (hardware && !allowHardware)
+                continue;
+
             var flags = hardware
                 ? EnumFlag.EnumFlagHardware | EnumFlag.EnumFlagSortandfilter
                 : EnumFlag.EnumFlagSyncmft | EnumFlag.EnumFlagLocalmft | EnumFlag.EnumFlagSortandfilter;
@@ -145,7 +152,7 @@ sealed class H264Encoder : IDisposable
                         transform.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
                         foreach (var other in errors)
                             Log.Write($"skipped encoder: {other}");
-                        return (transform, codecApi, isAsync, hardware ? $"{name} (GPU)" : $"{name} (software)");
+                        return (transform, codecApi, isAsync, hardware, hardware ? $"{name} (GPU)" : $"{name} (software)");
                     }
                     catch (SharpGenException e)
                     {
