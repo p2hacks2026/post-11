@@ -17,6 +17,8 @@ sealed class DisplayManager
     /// <summary>ディスプレイごとの直前の作り直しの時刻と、次に作ってよい時刻。</summary>
     readonly Dictionary<uint, DateTime> m_LastRestart = [];
     readonly Dictionary<uint, DateTime> m_RetryAfter = [];
+    /// <summary>実行中に GPU エンコードが失敗した画面。送信アプリを起動し直すまでソフトウェアを使う。</summary>
+    readonly HashSet<uint> m_SoftwareOnlyDisplays = [];
     bool m_Active;
     /// <summary>前回見たモニターの構成(ハンドル・位置・大きさ・主画面)。</summary>
     HashSet<MonitorInfo> m_Layout = [];
@@ -83,7 +85,7 @@ sealed class DisplayManager
         }
     }
 
-    void Restart(DisplayStream which, string reason)
+    void Restart(DisplayStream which, string reason, bool hardwareEncoderFailed)
     {
         lock (m_Lock)
         {
@@ -91,13 +93,16 @@ sealed class DisplayManager
             // すでに作り直したあとの古い知らせは無視する。
             if (!m_Active || !m_Streams.TryGetValue(id, out var current) || current != which)
                 return;
-            Log.Write($"display {id}: {reason}; restarting");
+            if (hardwareEncoderFailed)
+                m_SoftwareOnlyDisplays.Add(id);
+            var restartMessage = hardwareEncoderFailed ? "restarting with software encoding" : "restarting";
+            Log.Write($"display {id}: {reason}; {restartMessage}");
             m_Streams.Remove(id);
             which.Dispose();
 
-            // 解像度の変更などはすぐ作り直す。始めてすぐ失敗し続けるときは、間を空けて Poll に任せる(空回りしないため)。
+            // ソフトウェアへの切り替えはすぐ行う。同じ方式の再試行が続くときは間を空ける。
             var now = DateTime.UtcNow;
-            if (m_LastRestart.TryGetValue(id, out var last) && now - last < RapidRestartWindow)
+            if (!hardwareEncoderFailed && m_LastRestart.TryGetValue(id, out var last) && now - last < RapidRestartWindow)
                 m_RetryAfter[id] = now + RestartBackoff;
             m_LastRestart[id] = now;
 
@@ -149,10 +154,11 @@ sealed class DisplayManager
             return null;
         try
         {
-            var stream = new DisplayStream(id, monitor, m_Server);
+            var stream = new DisplayStream(id, monitor, m_Server, allowHardwareEncoder: !m_SoftwareOnlyDisplays.Contains(id));
             try
             {
-                stream.RestartNeeded += reason => ThreadPool.QueueUserWorkItem(_ => Restart(stream, reason));
+                stream.RestartNeeded += (reason, hardwareEncoderFailed) =>
+                    ThreadPool.QueueUserWorkItem(_ => Restart(stream, reason, hardwareEncoderFailed));
                 stream.Start();
             }
             catch
