@@ -79,8 +79,8 @@ namespace KomariAR.Settings
         {
             var card = CreateSection("PresentationSection", "発表", font);
 
-            CreateNote(card, "入れた瞬間の自分と窓の位置関係のまま、歩いたぶんだけ PC の画面の窓がついてきます。" +
-                             "窓の向きは変わりません。つかんで動かして離すと、その位置で保ち直します。", font);
+            CreateNote(card, "歩いたり頭の向きを変えたりしても、PC の画面の窓が視界についてきます。" +
+                             "つかんで動かして離すと、その位置を基準に追従します。", font);
             AddToggle(card, "FollowPcScreenButton", "PC の画面を追従",
                 () => true,
                 () => m_Follow.isFollowing,
