@@ -91,7 +91,9 @@ class VisionLlm:
                     {"type": "text", "text": "この画面でしている作業を1文で書いてください。"},
                 ]},
             ],
+            # LFM3-VL thinks first by default and spends the whole budget on it.
             "max_tokens": 80, "temperature": 0, "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False},
         })
         response.raise_for_status()
         content = (response.json()["choices"][0].get("message") or {}).get("content") or ""

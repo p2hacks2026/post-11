@@ -90,7 +90,7 @@ def vision_llama_args(port: int) -> list[str]:
         "--host", "127.0.0.1", "--port", str(port), "-c", "4096",
         "-t", llm_int_setting("INSPIRE_VISION_LLM_THREADS", DEFAULT_VISION_LLM_THREADS),
         "-ngl", llm_int_setting("INSPIRE_VISION_LLM_GPU_LAYERS", DEFAULT_LLM_GPU_LAYERS),
-        "--parallel", "1", "--offline", "--no-webui",
+        "--parallel", "1", "--reasoning", "off", "--offline", "--no-webui",
     ]
 
 
