@@ -28,8 +28,11 @@ namespace KomariAR
         [Tooltip("頭（メインカメラ）。空なら Camera.main")]
         [SerializeField] Transform m_Head;
 
-        [Tooltip("窓が置き場所からこれ以上ずれたら動き始める [m]。読んでいる間の小さな頭の揺れでは動かさない")]
-        [SerializeField, Min(0f)] float m_StartDistance = 0.06f;
+        [Tooltip("置き場所から水平にこれ以上ずれたら動き始める [m]。読もうと身を乗り出す・振り向くときの頭の揺れ（10〜15 cm）では動かさない")]
+        [SerializeField, Min(0f)] float m_HorizontalStartDistance = 0.25f;
+
+        [Tooltip("置き場所から上下にこれ以上ずれたら動き始める [m]。座る・立つでは追い、うなずく程度では動かさない")]
+        [SerializeField, Min(0f)] float m_VerticalStartDistance = 0.2f;
 
         [Tooltip("置き場所にここまで近づいたら止まる [m]")]
         [SerializeField, Min(0f)] float m_StopDistance = 0.01f;
@@ -76,7 +79,7 @@ namespace KomariAR
             if (head == null)
                 return;
 
-            RemoveClosedWindows();
+            RemoveGoneWindows();
             if (Time.unscaledTime >= m_NextWindowScan)
                 AddNewWindows();
 
@@ -105,15 +108,15 @@ namespace KomariAR
             }
 
             var target = headPosition + follower.Offset;
-            var distance = Vector3.Distance(windowTransform.position, target);
-            if (distance > m_SnapDistance)
+            var toTarget = target - windowTransform.position;
+            if (toTarget.magnitude > m_SnapDistance)
             {
                 windowTransform.position = target;
                 follower.Moving = false;
                 return;
             }
 
-            if (!follower.Moving && distance > m_StartDistance)
+            if (!follower.Moving && IsWalkedAway(toTarget))
                 follower.Moving = true;
             if (!follower.Moving)
                 return;
@@ -129,11 +132,20 @@ namespace KomariAR
                    || (follower.Throw != null && follower.Throw.isFlying);
         }
 
-        void RemoveClosedWindows()
+        /// <summary>歩く・座る・立つで置き場所から離れたか。身を乗り出す・振り向く程度の頭の揺れは含めない。</summary>
+        bool IsWalkedAway(Vector3 toTarget)
+        {
+            var horizontal = new Vector2(toTarget.x, toTarget.z).magnitude;
+            return horizontal > m_HorizontalStartDistance || Mathf.Abs(toTarget.y) > m_VerticalStartDistance;
+        }
+
+        /// <summary>閉じた窓と隠した窓を外す。隠した窓がまた出たら、そのときの位置関係で追い直す。</summary>
+        void RemoveGoneWindows()
         {
             for (var i = m_Followers.Count - 1; i >= 0; i--)
             {
-                if (m_Followers[i].Window == null)
+                var window = m_Followers[i].Window;
+                if (window == null || !window.isActiveAndEnabled)
                     m_Followers.RemoveAt(i);
             }
         }
