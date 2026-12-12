@@ -339,32 +339,6 @@ namespace KomariAR.EditorTools
             manualSo.FindProperty("m_Font").objectReferenceValue = font;
             manualSo.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
             manualSo.ApplyModifiedPropertiesWithoutUndo();
-
-            // モデルタブ (Order 40: 準備中)
-            BuildPlaceholderPage(pagesRoot.transform, "ModelSettingsPage", "モデル", 40, font, roundedSprite);
-
-            // 見た目タブ (Order 50: 準備中)
-            BuildPlaceholderPage(pagesRoot.transform, "AppearanceSettingsPage", "見た目", 50, font, roundedSprite);
-        }
-
-        static void BuildPlaceholderPage(
-            Transform parent,
-            string objectName,
-            string title,
-            int order,
-            TMP_FontAsset font,
-            Sprite roundedSprite)
-        {
-            var go = new GameObject(objectName);
-            go.transform.SetParent(parent, false);
-            var page = go.AddComponent<PlaceholderSettingsPage>();
-            var so = new SerializedObject(page);
-            so.FindProperty("m_Title").stringValue = title;
-            so.FindProperty("m_Order").intValue = order;
-            so.FindProperty("m_Message").stringValue = "準備中";
-            so.FindProperty("m_Font").objectReferenceValue = font;
-            so.FindProperty("m_RoundedSprite").objectReferenceValue = roundedSprite;
-            so.ApplyModifiedPropertiesWithoutUndo();
         }
 
         static Canvas ConfigureWorldSpaceCanvas(GameObject target, Camera cam, float width, float height)
