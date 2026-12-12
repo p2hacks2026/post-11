@@ -1,5 +1,7 @@
 # P2HACKS2026 アピールシート
 
+![!nspire のバナー「ひとりで行き詰まらない。AIが隣で気づいてくれるアプリ」](doc/images/inspire-banner.png)
+
 ## プロダクト名
 
 **!nspire**（インスパイア）
