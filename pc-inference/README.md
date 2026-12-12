@@ -106,6 +106,24 @@ API キーを `.env` やソースコード、`local_only` 以外のファイル�
 
 検索用の llama-server は `127.0.0.1:8091` で待ち受け、`INSPIRE_LLM_SERVER` と同じ実行ファイルを使います。PC では `http://127.0.0.1:8765/search/<search_id>` で、検索ごとの画像ページ（答え・図表・画像・出典）を確認できます。
 
+## 画面から作業を読み取る
+
+PICO に映している Windows・Mac の画面から、画像認識のモデル（LFM3-VL-2B）が約1分ごとに「どのアプリで何を扱っているか」を1文で読み取り、作業コンテキストに足します（仕様は [§15](../docs/consult-protocol.md)）。作業の流れを残すための機能で、リアルタイムには追いません。読み取った文は「議論」にだけ使い、目的や論点には入れません。PICO は起動時の同意があるときだけ画面を送ります。
+
+1. 画像認識のモデル `LFM3-VL-2B-Q4_K_M.gguf` と `mmproj-LFM3-VL-2B-F16.gguf`（画像をモデルが読める形にする部品）を `local_only/llm/models` に置きます。どちらかがなければ、ゲートウェイはこの機能なしで起動します。
+2. 普段どおり `./Start-Gateway.ps1 -AdbReverse` で起動します。`/health` の `screen_context` で、画像用の LLM の準備（`llm`）を確かめられます。
+3. 読み取った文は `http://127.0.0.1:8765/context` の発言の一覧に「画面」として出ます。
+
+画像用の llama-server は `127.0.0.1:8092` で待ち受け、返事や検索を邪魔しないよう最も低い優先度で動きます。CPU だけだと1枚に十数秒かかる見込みです（未計測）。画像はメモリにだけ置き、読み取ったら捨てます。
+
+| 環境変数 | 内容 | 既定 |
+| --- | --- | --- |
+| `INSPIRE_SCREEN_CONTEXT` | `0` か `off` で止める（画像用の llama-server も起動しない） | 有効 |
+| `INSPIRE_VISION_LLM_MODEL` | 画像用の GGUF のモデル | `models/LFM3-VL-2B-Q4_K_M.gguf` |
+| `INSPIRE_VISION_LLM_MMPROJ` | 画像用の mmproj | `models/mmproj-LFM3-VL-2B-F16.gguf` |
+| `INSPIRE_VISION_LLM_THREADS` | 画像用の CPU のスレッド数 | `4` |
+| `INSPIRE_VISION_LLM_GPU_LAYERS` | 画像用で GPU に載せる層の数 | `0` |
+
 ## 計測ログを読む
 
 表示完了の通知ごとに `local_only/metrics/consult-YYYYMMDD.jsonl` に1行追記します。`total_ms` は最後の発話の終端から表示までの推定値です。内訳は `final − speech_end` が発話確定まで、`asr_end − asr_start` が文字起こし、`llm_end − llm_start` が生成です。ASR は発話確定前から走るため、確定までの時間と重なります。

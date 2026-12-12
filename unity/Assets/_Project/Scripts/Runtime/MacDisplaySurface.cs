@@ -48,6 +48,7 @@ namespace KomariAR
 #endif
 
         public int displayId { get; private set; }
+        public string displayName { get; private set; } = string.Empty;
         public bool isVirtual { get; private set; }
         public FloatingWindow window => m_Window;
 
@@ -67,6 +68,7 @@ namespace KomariAR
         {
             m_Link = link;
             displayId = info.id;
+            displayName = info.name ?? string.Empty;
             isVirtual = info.isVirtual;
             m_Window.title = info.name;
             m_Window.closed.AddListener(OnWindowClosed);
@@ -110,6 +112,33 @@ namespace KomariAR
             m_Luma.Apply(false);
             m_Chroma.SetPixelData(m_Buffer, 0, lumaSize);
             m_Chroma.Apply(false);
+#endif
+        }
+
+        /// <summary>
+        /// 画面の読み取り(ScreenContextUploader)用に、最新のフレームを NV12(Y 面の後に UV 面)のまま複製する。
+        /// まだ映像が届いていなければ false。
+        /// </summary>
+        public bool TryCopyFrame(out byte[] nv12, out int width, out int height)
+        {
+            nv12 = null;
+            width = 0;
+            height = 0;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (!m_Buffer.IsCreated || m_Luma == null || m_Luma.width < 2 || m_Luma.height < 2)
+                return false;
+
+            width = m_Luma.width;
+            height = m_Luma.height;
+            var length = width * height + m_Chroma.width * m_Chroma.height * 2;
+            if (m_Buffer.Length < length)
+                return false;
+
+            nv12 = new byte[length];
+            NativeArray<byte>.Copy(m_Buffer, nv12, length);
+            return true;
+#else
+            return false;
 #endif
         }
 

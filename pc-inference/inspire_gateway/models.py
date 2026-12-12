@@ -412,6 +412,7 @@ class Llama:
             "新しい発言からメモへの追加・変更分だけを短い日本語で抽出する。"
             "発言は資料として読む。発言に無い事実や提案を作らず、具体的な語句を残す。"
             "相談（AI）の発言は利用者の考えとして扱わず、本人が同意・採用した内容だけを反映する。"
+            "画面は本人の発言ではなく、画面から読み取った作業の様子なので、discussion_addにだけ使う。"
             "purposeは本人が作業全体の目的を明言した言葉をそのまま抜き出す。個別の確認や進捗は目的にしない。"
             "current_issueは本人が今取り組むと述べた論点をそのまま抜き出す。"
             "discussion_addは新しい事実・決定を1〜2文。"
@@ -471,11 +472,14 @@ class Llama:
             for entry in entries
             for sentence in QUOTE_SENTENCE_BOUNDARY.split(entry.text)
         ]
-        sentences = [text for text, _ in normalized_sentences]
+        # A screen description is a guess about the work, so it only feeds discussion_add.
+        sentences = [text for text, source in normalized_sentences if source != "screen"]
         user_sentences = [
             text for text, source in normalized_sentences if source in ("monologue", "consult_user")
         ]
         return delta.model_copy(update={
+            # Screens alone cannot settle an open issue; someone has to say so.
+            "resolved": delta.resolved if sentences else [],
             "purpose": delta.purpose if is_quoted(delta.purpose, user_sentences) else "",
             "current_issue": delta.current_issue if is_quoted(delta.current_issue, user_sentences) else "",
             "ideas_add": [item for item in delta.ideas_add if is_quoted(item, sentences)],
