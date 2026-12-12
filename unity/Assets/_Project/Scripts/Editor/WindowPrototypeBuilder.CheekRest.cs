@@ -14,9 +14,9 @@ namespace KomariAR.EditorTools
         const float k_CheekRestDebugWidth = 900f;
         const float k_CheekRestDebugHeight = 600f;
 
-        // 頬杖のデバッグ（窓・CSV・印・試験モード）を使うか。シーンを作り直すとこの値になる。
-        // 発表用ビルドでは false にして、Setup > 2 でシーンを作り直してからビルドする。
-        const bool k_CheekRestDebug = true;
+        // 頬杖のデバッグ（窓・CSV・印・試験モード）を起動時から使うか。シーンを作り直すとこの値になる。
+        // 提出・発表用に切にしておき、使うときは設定の「開発者」タブから実行中に入れる。
+        const bool k_CheekRestDebug = false;
 
         /// <summary>頬杖の判定（CheekRestTrigger）と、そのデバッグ用の窓をシーンに作る。</summary>
         static void BuildCheekRest(GameObject consultWindow, Camera cam, VoiceInput voice)

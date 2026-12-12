@@ -117,7 +117,7 @@ namespace KomariAR
 
         [Header("デバッグ表示")]
         [Tooltip("ON にすると PC ゲートウェイへ debug: true を送り、相談の窓にデバッグ欄と「デバッグ」ボタンを出す。")]
-        [SerializeField] bool m_EnableDebugPanel = true;
+        [SerializeField] bool m_EnableDebugPanel = false;
 
         [Header("Editor 確認用")]
         [SerializeField] bool m_ShowEditorDebugOverlay = true;
